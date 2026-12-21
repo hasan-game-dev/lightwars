@@ -1480,6 +1480,10 @@
     multiMsg('');
     mode = 'menu';
   });
+  $('btnGateAnyway').addEventListener('click', function () {
+    $('gate').classList.add('hide');
+    $('start').classList.remove('hide');
+  });
   $('btnBack').addEventListener('click', function () {
     $('multi').classList.add('hide');
     $('start').classList.remove('hide');
@@ -1521,6 +1525,36 @@
     else if (!document.hidden && actx && actx.state === 'suspended') { try { actx.resume(); } catch (e) {} }
   });
 
+  // ---------- in-app browser gate ----------
+  function inAppBrowser() {
+    var ua = navigator.userAgent || '';
+    if (/Telegram|Instagram|FBAN|FBAV|FB_IAB|FB4A|Messenger|WhatsApp|Line\/|Snapchat|MicroMessenger|Twitter/i.test(ua)) return true;
+    if (/;\s*wv\)/.test(ua) || /\bwv\b/.test(ua)) return true;
+    return false;
+  }
+  function intentUrl() {
+    var host = location.host;
+    var path = location.pathname + location.search;
+    var scheme = location.protocol.replace(':', '') || 'https';
+    return 'intent://' + host + path + '#Intent;scheme=' + scheme + ';package=com.android.chrome;end';
+  }
+  function showGate() {
+    $('start').classList.add('hide');
+    $('multi').classList.add('hide');
+    $('gate').classList.remove('hide');
+    $('gateUrl').textContent = location.href;
+    var isAndroid = /Android/i.test(navigator.userAgent);
+    $('btnOpenChrome').textContent = isAndroid ? 'افتح في كروم' : 'افتح في سفاري';
+    $('btnOpenChrome').onclick = function () {
+      if (isAndroid) { try { location.href = intentUrl(); } catch (e) {} }
+      else { $('gateUrl').textContent = location.href; }
+    };
+  }
+  function maybeGate() {
+    if (!inAppBrowser()) return;
+    setTimeout(function () { if (lastAlphaAt === 0 && lastRateAt === 0) showGate(); }, 1200);
+  }
+
   // ---------- debug hook ----------
   window.LW = {
     endRound: endRound,
@@ -1541,6 +1575,9 @@
       if (y !== undefined) { d.y = y; d.baseY = y; }
       return { x: r1(d.x), y: r1(d.y), z: r1(d.z) };
     },
+    inApp: function () { return inAppBrowser(); },
+    intent: function () { return intentUrl(); },
+    gateOpen: function () { return !$('gate').classList.contains('hide'); },
     gun: function () {
       var m = muzzlePos();
       return { x: r1(m.x), y: r1(m.y), screenH: H, screenW: W, angleToCentre: r1(Math.atan2(H / 2 - m.y, W / 2 - m.x) * 180 / Math.PI) };
@@ -1570,6 +1607,7 @@
 
   try { if (/[?&]debug=1/.test(location.search)) debugOn = true; } catch (e) {}
   attachOrientation();
+  maybeGate();
   resize();
   $('bestline').textContent = 'أفضل نتيجة ليك: ' + bestScore;
   requestAnimationFrame(frame);
