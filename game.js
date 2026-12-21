@@ -162,14 +162,14 @@
   // ---------- orientation ----------
   var oriSrc = 'none', oriEvents = 0, absEvents = 0, motEvents = 0;
   var lastAlphaSeen = null, lastBetaSeen = null, lastGammaSeen = null, lastRate = null;
-  var lastGyroAt = 0, headingDeg = 0, debugOn = false, debugCache = '';
-  var pressTimer = 0;
+  var lastGyroAt = 0, headingDeg = 0, debugOn = false, pressTimer = 0;
+  var compassRad = 0, compassReady = false, compassLastAt = 0, compassPrev = null, compassZero = null;
+  var aimYaw = 0, lastRateAt = 0, alphaPrev = null, lastAlphaAt = 0, aimSource = 'none';
+  var compassDead = false, compassJumps = 0, compassMove = 0, aimMove = 0;
+  var lvAt = 0, lvCompass = 0, lvAim = 0, chipDeg = -1;
 
-  function setHeading(yRad) {
-    if (!orientReady) { yawTarget = yRad; yaw = yRad; orientReady = true; }
-    else yawTarget += norm(yRad - yawTarget);
-    headingDeg = ((yRad * 180 / Math.PI) % 360 + 360) % 360;
-  }
+  function motionLive() { var n = performance.now(); return (n - lastRateAt < 500) || (n - lastAlphaAt < 500); }
+
   function onOrientation(e) {
     var now = performance.now();
     if (now - lastOrientAt < 8) return;
@@ -178,22 +178,33 @@
     if (e.beta !== null && e.beta !== undefined) {
       lastBetaSeen = e.beta;
       pitchTarget = clamp((e.beta - 90) * Math.PI / 180, -1.0, 1.0);
-      hasOrient = true;
     }
     if (e.gamma !== null && e.gamma !== undefined) lastGammaSeen = e.gamma;
     var abs = (e.absolute === true) || (typeof e.webkitCompassHeading === 'number');
     var a = (typeof e.webkitCompassHeading === 'number') ? (360 - e.webkitCompassHeading) : e.alpha;
     if (a === null || a === undefined) return;
     lastAlphaSeen = a;
-    if (abs) {
-      absEvents++;
-      oriSrc = 'absolute';
-      setHeading(-a * Math.PI / 180);
-      hasOrient = true;
-    } else if (oriSrc !== 'absolute') {
-      oriSrc = 'alpha';
-      setHeading(-a * Math.PI / 180);
-      hasOrient = true;
+    if (abs) absEvents++;
+
+    var d = 0;
+    if (alphaPrev !== null) d = (((a - alphaPrev) % 360) + 540) % 360 - 180;
+    var jump = (alphaPrev !== null) && (now - compassLastAt < 400) && Math.abs(d) > 69;
+    alphaPrev = a;
+    if (jump) {
+      compassJumps++;
+      if (compassJumps >= 3) compassDead = true;
+      return;                                  // ignore a wild sample entirely
+    }
+    compassLastAt = now;
+    var rad = -a * Math.PI / 180;
+    if (!compassReady) { compassRad = rad; compassReady = true; if (compassZero === null) compassZero = compassRad; }
+    else compassRad += norm(rad - compassRad);
+
+    // dead reckoning from alpha when there is no rotationRate
+    if (now - lastRateAt > 400) {
+      aimYaw -= d * Math.PI / 180;
+      lastAlphaAt = now;
+      if (aimSource !== 'gyro') aimSource = 'alpha';
     }
   }
   function onMotion(e) {
@@ -204,12 +215,21 @@
     var now = performance.now();
     var dt = lastGyroAt ? (now - lastGyroAt) / 1000 : 0;
     lastGyroAt = now;
-    if (oriSrc === 'absolute' || oriSrc === 'alpha') return;
-    if (dt <= 0 || dt > 0.2) return;
-    oriSrc = 'gyro';
-    hasOrient = true;
-    yawTarget += -rr.alpha * Math.PI / 180 * dt;
-    headingDeg = ((yawTarget * 180 / Math.PI) % 360 + 360) % 360;
+    lastRateAt = now;
+    if (dt <= 0 || dt > 0.25) return;
+    aimYaw -= rr.alpha * Math.PI / 180 * dt;
+    aimSource = 'gyro';
+  }
+  function liveness() {
+    var now = performance.now();
+    if (!lvAt) { lvAt = now; lvCompass = compassRad; lvAim = aimYaw; return; }
+    if (now - lvAt < 1000) return;
+    compassMove = Math.abs(norm(compassRad - lvCompass));
+    aimMove = Math.abs(norm(aimYaw - lvAim));
+    lvCompass = compassRad; lvAim = aimYaw; lvAt = now;
+    if (compassDead || compassZero === null || compassMove < 0.14) return;   // frozen: ignore
+    if (aimMove > 0.14 && Math.abs(compassMove - aimMove) > compassMove * 0.5) return;  // disagree: ignore
+    aimYaw += norm((compassRad - compassZero) - aimYaw) * 0.1;               // slow drift correction
   }
   function attachOrientation() {
     if (oriAttached) return;
@@ -246,9 +266,9 @@
     if (!drag || mode !== 'play') return;
     var dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 10) drag.moved = true;
-    if (drag.moved && !hasOrient) {
-      oriSrc = 'drag';
-      yawTarget += dx * 0.005;
+    if (drag.moved && !motionLive()) {
+      aimSource = 'drag';
+      aimYaw += dx * 0.005;
       pitchTarget = clamp(pitchTarget + dy * 0.004, -1.0, 1.0);
       drag.x = ev.clientX; drag.y = ev.clientY;
     }
@@ -750,6 +770,9 @@
     score = 0; kills = 0; shots = 0; hitShots = 0;
     health = 100; timeLeft = 0; elapsed = 0; survived = 0;
     wave = 1; waveState = 'fight'; breakTimer = 0; waveTotal = 0; waveSpawned = 0; waveTime = 0;
+    compassDead = false; compassJumps = 0; lvAt = 0; chipDeg = -1;
+    aimYaw = 0; yaw = 0; yawTarget = 0; alphaPrev = null; lastRateAt = 0; lastAlphaAt = 0;
+    aimSource = 'none'; lvAim = 0; lvCompass = compassRad; compassZero = compassRad;
     drones = []; bolts = []; parts = []; tracers = [];
     spawnTimer = 0.4; lastShot = 0; recoil = 0; muzzleT = 0; hitFlash = 0; dmgFlash = 0;
     hudCache.score = -1; hudCache.time = ''; hudCache.hp = -1;
@@ -1217,17 +1240,19 @@
   // ---------- motion source UI ----------
   var srcChipTxt = '';
   function srcLabel() {
-    if (oriSrc === 'absolute') return 'بوصلة';
-    if (oriSrc === 'alpha') return 'بوصلة نسبية';
-    if (oriSrc === 'gyro') return 'جيروسكوب';
+    var n = performance.now();
+    if (n - lastRateAt < 500) return 'جيروسكوب';
+    if (n - lastAlphaAt < 500) return 'بوصلة';
     return 'إيد';
   }
   function updateMotionUi() {
     var chip = $('srcChip'), warn = $('motionWarn');
     var label = srcLabel();
-    if (label !== srcChipTxt) {
+    var deg = Math.round(headingDeg) % 360;
+    if (label !== srcChipTxt || deg !== chipDeg) {
       srcChipTxt = label;
-      chip.textContent = 'حركة: ' + label;
+      chipDeg = deg;
+      chip.textContent = 'حركة: ' + label + ' · ' + deg + '\u00B0';
       chip.classList.toggle('hide', false);
       chip.style.color = (label === 'إيد') ? '#ffc27a' : '#bfe8f6';
       chip.style.borderColor = (label === 'إيد') ? 'rgba(255,190,80,.55)' : 'rgba(63,230,255,.28)';
@@ -1292,7 +1317,10 @@
         '  rate ' + (lastRate === null ? '-' : lastRate.toFixed(1)),
       'yaw ' + yaw.toFixed(2) + '  pitch ' + pitch.toFixed(2) +
         '  cam ' + (cameraOn ? 1 : 0) + '  drones ' + drones.length,
-      'video ' + camInfo
+      'video ' + camInfo,
+      'aim ' + Math.round(aimYaw * 180 / Math.PI) + '\u00B0  src ' + srcLabel() +
+        '  cmp ' + (compassDead ? 'DEAD' : 'ok') + ' jumps ' + compassJumps +
+        '  moved c' + Math.round(compassMove * 57.3) + '/a' + Math.round(aimMove * 57.3)
     ];
     ctx.save();
     ctx.font = '11px ui-monospace,Menlo,monospace';
@@ -1366,6 +1394,8 @@
     if (dt > 0.06) dt = 0.06;
     if (dt <= 0) dt = 0.016;
 
+    yawTarget = aimYaw;
+    headingDeg = ((aimYaw * 180 / Math.PI) % 360 + 360) % 360;
     var tau = 0.010;
     var ka = 1 - Math.exp(-dt / tau);
     if (ka > 1) ka = 1;
@@ -1431,6 +1461,7 @@
       drawDebug();
       syncHud();
       updateBoard();
+      liveness();
       updateMotionUi();
     }
   }
@@ -1516,7 +1547,9 @@
     },
     sensor: function () {
       return { src: oriSrc, heading: r1(headingDeg), yaw: r1(yaw), pitch: r1(pitch), hasOrient: hasOrient,
-        alpha: lastAlphaSeen, beta: lastBetaSeen, absEvents: absEvents, oriEvents: oriEvents, motEvents: motEvents };
+        alpha: lastAlphaSeen, beta: lastBetaSeen, absEvents: absEvents, oriEvents: oriEvents, motEvents: motEvents,
+        compassDead: compassDead, jumps: compassJumps, aimDeg: r1(aimYaw * 180 / Math.PI),
+        compassDeg: r1(compassRad * 180 / Math.PI), movedCompass: r1(compassMove * 57.3), movedAim: r1(aimMove * 57.3) };
     },
     debug: function (v) { debugOn = !!v; return debugOn; },
     waveInfo: function () { return { wave: wave, state: waveState, breakTimer: r1(breakTimer), total: waveTotal, spawned: waveSpawned, waveTime: r1(waveTime), survived: r1(survived) }; },
