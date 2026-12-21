@@ -51,6 +51,7 @@
   var bestScore = 0;
   try { bestScore = parseInt(localStorage.getItem('lw_best') || '0', 10) || 0; } catch (e) { bestScore = 0; }
   var toastTimer = 0, droneSeq = 1;
+  var roundStartAt = 0, oriEventsAtStart = 0, warnShown = false, oriAttached = false;
   var wave = 1, waveState = 'fight', breakTimer = 0, waveTotal = 0, waveSpawned = 0, waveTime = 0, survived = 0;
 
   var net = {
@@ -211,6 +212,8 @@
     headingDeg = ((yawTarget * 180 / Math.PI) % 360 + 360) % 360;
   }
   function attachOrientation() {
+    if (oriAttached) return;
+    oriAttached = true;
     try {
       if ('ondeviceorientationabsolute' in window) window.addEventListener('deviceorientationabsolute', onOrientation, true);
       window.addEventListener('deviceorientation', onOrientation, true);
@@ -1085,6 +1088,10 @@
   // ---------- round control ----------
   function startMedia(cb) {
     initAudio();
+    roundStartAt = performance.now();
+    oriEventsAtStart = oriEvents;
+    warnShown = false;
+    attachOrientation();
     try {
       var el = document.documentElement;
       if (el.requestFullscreen) {
@@ -1094,9 +1101,7 @@
     } catch (e) {}
     requestOrientationPermission().then(function () {
       attachOrientation();
-      setTimeout(function () {
-        if (!hasOrient) toast('مفيش حساس حركة هنا، حرّك بإصبعك على الشاشة عشان تصوّب.', 6000);
-      }, 1800);
+      setTimeout(function () { updateMotionUi(); }, 1800);
     });
     startCamera().then(function (ok) {
       if (!ok) {
@@ -1154,6 +1159,8 @@
       try { localStorage.setItem('lw_best', String(bestScore)); } catch (e) {}
     }
     $('hud').classList.add('hide');
+    $('srcChip').classList.add('hide');
+    $('motionWarn').classList.add('hide');
     $('rScore').textContent = String(score);
     $('rKills').textContent = String(kills);
     $('rAcc').textContent = (shots ? Math.round(hitShots / shots * 100) : 0) + '%';
@@ -1205,6 +1212,29 @@
     for (var i = 0; i < net.players.length; i++) {
       if ((net.players[i].hp || 0) <= 0) { endRound(); return; }
     }
+  }
+
+  // ---------- motion source UI ----------
+  var srcChipTxt = '';
+  function srcLabel() {
+    if (oriSrc === 'absolute') return 'بوصلة';
+    if (oriSrc === 'alpha') return 'بوصلة نسبية';
+    if (oriSrc === 'gyro') return 'جيروسكوب';
+    return 'إيد';
+  }
+  function updateMotionUi() {
+    var chip = $('srcChip'), warn = $('motionWarn');
+    var label = srcLabel();
+    if (label !== srcChipTxt) {
+      srcChipTxt = label;
+      chip.textContent = 'حركة: ' + label;
+      chip.classList.toggle('hide', false);
+      chip.style.color = (label === 'إيد') ? '#ffc27a' : '#bfe8f6';
+      chip.style.borderColor = (label === 'إيد') ? 'rgba(255,190,80,.55)' : 'rgba(63,230,255,.28)';
+    }
+    var noMotion = (oriEvents === oriEventsAtStart) && (performance.now() - roundStartAt > 2000);
+    if (noMotion && !warnShown) { warnShown = true; warn.classList.remove('hide'); }
+    else if (!noMotion && warnShown && oriEvents > oriEventsAtStart) { warnShown = false; warn.classList.add('hide'); }
   }
 
   // ---------- compass + debug ----------
@@ -1336,9 +1366,11 @@
     if (dt > 0.06) dt = 0.06;
     if (dt <= 0) dt = 0.016;
 
-    var k = hasOrient ? 0.45 : 0.55;
-    yaw += norm(yawTarget - yaw) * k;
-    pitch += (pitchTarget - pitch) * k;
+    var tau = 0.010;
+    var ka = 1 - Math.exp(-dt / tau);
+    if (ka > 1) ka = 1;
+    yaw += norm(yawTarget - yaw) * ka;
+    pitch += (pitchTarget - pitch) * ka;
 
     if (mode === 'play') {
       elapsed += dt;
@@ -1399,6 +1431,7 @@
       drawDebug();
       syncHud();
       updateBoard();
+      updateMotionUi();
     }
   }
   function basisSet() { cam = basisOf(yaw, pitch); }
@@ -1503,6 +1536,7 @@
   };
 
   try { if (/[?&]debug=1/.test(location.search)) debugOn = true; } catch (e) {}
+  attachOrientation();
   resize();
   $('bestline').textContent = 'أفضل نتيجة ليك: ' + bestScore;
   requestAnimationFrame(frame);

@@ -78,6 +78,15 @@
   .plist{display:flex;flex-direction:column;gap:6px;margin:10px 0;font-size:13.5px;min-height:24px;color:#cfe9f4}
   .plist .row{background:rgba(10,22,34,.7);border:1px solid rgba(63,230,255,.2);border-radius:10px;padding:6px 14px;min-width:180px}
   .plist .row.me{border-color:rgba(255,226,122,.5);color:#ffe27a}
+  #srcChip{position:fixed;left:12px;bottom:calc(74px + env(safe-area-inset-bottom));z-index:4;font-size:11px;
+    color:#bfe8f6;background:rgba(8,16,26,.62);border:1px solid rgba(63,230,255,.28);border-radius:999px;
+    padding:4px 11px;pointer-events:none;letter-spacing:.3px}
+  #srcChip.hide{display:none}
+  #motionWarn{position:fixed;left:12px;right:12px;top:calc(96px + env(safe-area-inset-top));z-index:4;
+    background:rgba(46,28,8,.92);border:1px solid rgba(255,190,80,.55);border-radius:14px;padding:10px 13px;
+    font-size:12px;line-height:1.65;color:#ffe6bd;text-align:right}
+  #motionWarn b{color:#ffd166}
+  #motionWarn.hide{display:none}
   #toast{position:fixed;left:50%;bottom:calc(26px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:6;
     max-width:88vw;padding:10px 16px;border-radius:12px;font-size:12.5px;line-height:1.6;background:rgba(10,22,34,.92);
     border:1px solid rgba(63,230,255,.3);color:#cfeaf5;text-align:center;opacity:0;transition:opacity .3s;pointer-events:none}
@@ -142,6 +151,11 @@
   <button id="btnHome" class="ghost">القائمة</button>
 </div>
 
+<div id="srcChip" class="hide">حركة: —</div>
+<div id="motionWarn" class="hide">
+  <b>الموبايل مش بيبعت حركة</b> — التصويب بالسحب على الشاشة دلوقتي.<br>
+  جرّب تفتح اللينك في كروم، ومن علامة القفل جنب العنوان اسمح بالحركة (Motion)، واقفل توفير البطارية.
+</div>
 <div id="toast"></div>
 
 <script src="audio.js"></script>
