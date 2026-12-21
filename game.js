@@ -31,6 +31,7 @@
   var bestScore = 0;
   try { bestScore = parseInt(localStorage.getItem('lw_best') || '0', 10) || 0; } catch (e) { bestScore = 0; }
   var toastTimer = 0, droneSeq = 1;
+  var wave = 1, waveState = 'fight', breakTimer = 0, waveTotal = 0, waveSpawned = 0, waveTime = 0, survived = 0;
 
   var net = {
     role: 'solo', code: '', peer: null, conns: [], conn: null,
@@ -55,6 +56,7 @@
     try {
       if (!actx) { var AC = window.AudioContext || window.webkitAudioContext; if (AC) actx = new AC(); }
       if (actx && actx.state === 'suspended') actx.resume();
+      if (actx) loadSfx();
     } catch (e) { actx = null; }
   }
   function tone(type, f0, f1, dur, vol) {
@@ -70,9 +72,43 @@
       o.start(t); o.stop(t + dur + 0.04);
     } catch (e) {}
   }
-  function sndLaser(hit) { tone('sawtooth', hit ? 1500 : 1200, hit ? 240 : 320, 0.12, 0.05); }
-  function sndPop() { tone('square', 420, 70, 0.22, 0.09); }
-  function sndHurt() { tone('triangle', 180, 60, 0.3, 0.11); }
+  var sfxBuf = {}, sfxReady = false, sfxCount = 0;
+  function b64ToBuf(b64) {
+    var bin = atob(b64), len = bin.length, u8 = new Uint8Array(len);
+    for (var i = 0; i < len; i++) u8[i] = bin.charCodeAt(i);
+    return u8.buffer;
+  }
+  function loadSfx() {
+    var S = window.LW_SFX;
+    if (!S || !actx || sfxCount) return;
+    var keys = Object.keys(S), pending = keys.length;
+    if (!pending) return;
+    sfxCount = pending;
+    keys.forEach(function (k) {
+      try {
+        var b64 = String(S[k]).split(',')[1] || '';
+        actx.decodeAudioData(b64ToBuf(b64), function (buf) {
+          sfxBuf[k] = buf;
+          if (--pending <= 0) sfxReady = true;
+        }, function () { if (--pending <= 0) sfxReady = true; });
+      } catch (e) { if (--pending <= 0) sfxReady = true; }
+    });
+  }
+  function play(k, gain) {
+    if (!actx || !sfxBuf[k]) return false;
+    try {
+      var src = actx.createBufferSource(), g = actx.createGain();
+      src.buffer = sfxBuf[k];
+      g.gain.value = gain === undefined ? 0.4 : gain;
+      src.connect(g); g.connect(actx.destination);
+      src.start(0);
+      return true;
+    } catch (e) { return false; }
+  }
+  function sndZap() { if (!play('zap', 0.34)) tone('sawtooth', 1200, 300, 0.12, 0.045); }
+  function sndTick() { if (!play('tick', 0.5)) tone('square', 1500, 900, 0.05, 0.05); }
+  function sndPop() { if (!play('boom', 0.45)) tone('square', 420, 70, 0.22, 0.08); }
+  function sndHurt() { if (!play('hurt', 0.5)) tone('triangle', 180, 60, 0.3, 0.1); }
   function sndJoin() { tone('sine', 700, 1100, 0.16, 0.06); }
   function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {} }
 
@@ -225,17 +261,18 @@
 
   // ---------- drones ----------
   function spawnDrone(bearing, dist) {
-    var big = Math.random() < 0.22;
+    var wp = wavePlan(wave);
+    var big = Math.random() < wp.bigChance;
     var b = (bearing === undefined) ? yaw + rand(-0.6, 0.6) : bearing;
     var dd = dist || rand(5.5, big ? 8.5 : 11);
     var d = {
       id: droneSeq++,
       x: Math.sin(b) * dd, z: Math.cos(b) * dd,
       y: rand(1.1, 2.5), baseY: rand(1.1, 2.5), r: dd,
-      vx: rand(-0.6, 0.6), vz: rand(-0.6, 0.6), drift: rand(-0.55, 0.55) || 0.3,
+      vx: rand(-0.6, 0.6) * wp.speed, vz: rand(-0.6, 0.6) * wp.speed, drift: (rand(-0.55, 0.55) || 0.3) * wp.speed,
       ph: rand(0, 6.28), spin: rand(0, 6.28),
       hp: big ? 3 : 2, maxhp: big ? 3 : 2, big: big,
-      cool: rand(2.2, 4.5), charge: 0, hitT: 0, dead: false,
+      cool: rand(wp.cooldown * 0.8, wp.cooldown * 1.4), charge: 0, hitT: 0, dead: false,
       tx: 0, ty: 0, tz: 0
     };
     drones.push(d);
@@ -287,7 +324,7 @@
       var dx = b.x, dy = b.y - EYE, dz = b.z;
       var dd = Math.sqrt(dx * dx + dy * dy + dz * dz);
       if (dd < 0.75 || b.t > 4) {
-        if (dd < 0.9) damagePlayer(b.target || 0, 9);
+        if (dd < 0.9) damagePlayer(b.target || 0, 10);
         bolts.splice(i, 1);
       }
     }
@@ -297,9 +334,10 @@
       health = Math.max(0, health - amount);
       if (net.players[0]) net.players[0].hp = health;
       dmgFlash = 0.45; sndHurt(); buzz(40);
-      if (health <= 0 && net.role !== 'guest') checkAllDown();
+      if (health <= 0 && net.role !== 'guest') checkDown();
     } else if (net.players[idx]) {
       net.players[idx].hp = Math.max(0, net.players[idx].hp - amount);
+      checkDown();
     }
   }
   function addSparks(d, n) {
@@ -353,7 +391,7 @@
     if (!pl || pl.local) {
       score += pts;
       if (killed) kills++;
-      if (killed) { sndPop(); buzz(18); } else { sndLaser(true); buzz(10); }
+      if (killed) { sndPop(); buzz(18); } else { sndTick(); buzz(10); }
     } else {
       pl.score = (pl.score || 0) + pts;
     }
@@ -380,10 +418,11 @@
     recoil = 1; muzzleT = 0.07;
     if (net.role === 'guest') {
       tracers.push({ x1: m.x, y1: m.y, x2: W / 2, y2: H / 2, t: 0.1, hit: false });
-      sndLaser(false);
+      sndZap();
       sendNet({ t: 'f' });
       return;
     }
+    sndZap();
     var hit = aimTest(yaw, pitch);
     if (hit) {
       hitShots++;
@@ -392,7 +431,6 @@
       hitFlash = 0.12;
     } else {
       tracers.push({ x1: m.x, y1: m.y, x2: W / 2, y2: H / 2, t: 0.1, hit: false });
-      sndLaser(false);
     }
   }
 
@@ -589,9 +627,8 @@
   var hudCache = { score: -1, time: '', hp: -1 };
   function syncHud() {
     if (score !== hudCache.score) { $('scoreV').textContent = String(score); hudCache.score = score; }
-    var t = Math.max(0, Math.ceil(timeLeft));
-    var ts = Math.floor(t / 60) + ':' + ('0' + (t % 60)).slice(-2);
-    if (ts !== hudCache.time) { $('timeV').textContent = ts; hudCache.time = ts; }
+    var wv = (waveState === 'break') ? ('\u23F3' + Math.max(1, Math.ceil(breakTimer))) : String(wave);
+    if (wv !== hudCache.time) { $('waveV').textContent = wv; hudCache.time = wv; }
     var hp = Math.round(health);
     if (hp !== hudCache.hp) {
       $('hfill').style.width = clamp(hp, 0, 100) + '%';
@@ -601,11 +638,13 @@
   }
   function resetRoundLocal() {
     score = 0; kills = 0; shots = 0; hitShots = 0;
-    health = 100; timeLeft = 90; elapsed = 0;
+    health = 100; timeLeft = 0; elapsed = 0; survived = 0;
+    wave = 1; waveState = 'fight'; breakTimer = 0; waveTotal = 0; waveSpawned = 0; waveTime = 0;
     drones = []; bolts = []; parts = []; tracers = [];
     spawnTimer = 0.4; lastShot = 0; recoil = 0; muzzleT = 0; hitFlash = 0; dmgFlash = 0;
     hudCache.score = -1; hudCache.time = ''; hudCache.hp = -1;
     syncHud();
+    startWave();
   }
   function spawnPos(i) {
     if (i === 0) return { x: 0, z: 0 };
@@ -649,7 +688,7 @@
     }
     var p = [];
     for (i = 0; i < net.players.length; i++) p.push([net.players[i].score || 0, Math.round(net.players[i].hp)]);
-    broadcast({ t: 's', tl: r1(timeLeft), d: d, p: p });
+    broadcast({ t: 's', tl: r1(survived), d: d, p: p, w: wave, ws: waveState, bt: r1(breakTimer) });
   }
 
   function multiMsg(s) { $('multiMsg').textContent = s || ''; }
@@ -809,7 +848,13 @@
   }
   function applyState(m) {
     if (mode !== 'play') return;
-    timeLeft = m.tl;
+    survived = m.tl || 0;
+    if (m.w !== undefined) wave = m.w;
+    if (m.ws && m.ws !== waveState) {
+      waveState = m.ws;
+      if (waveState === 'break') toast('خلصت الموجة ' + wave + ' — استعد للموجة ' + (wave + 1), 3200);
+    }
+    if (m.bt !== undefined) breakTimer = m.bt;
     var seen = {}, i;
     for (i = 0; i < m.d.length; i++) {
       var a = m.d[i], id = a[0];
@@ -854,7 +899,7 @@
     addSparks(dr, d.killed ? 20 : 6);
     dr.hitT = 0.16;
     if (d.killed) { var i = drones.indexOf(dr); if (i >= 0) drones.splice(i, 1); }
-    if (d.killed) sndPop(); else sndLaser(true);
+    if (d.killed) sndPop(); else sndTick();
   }
 
   // ---------- players on screen ----------
@@ -1005,11 +1050,11 @@
     $('rScore').textContent = String(score);
     $('rKills').textContent = String(kills);
     $('rAcc').textContent = (shots ? Math.round(hitShots / shots * 100) : 0) + '%';
-    $('rHp').textContent = String(Math.round(health));
+    $('rHp').textContent = String(wave);
     $('bestline').textContent = 'أفضل نتيجة ليك: ' + bestScore;
     $('resTitle').textContent = health <= 0 ? 'خلصت الصحة' : 'خلصت الجولة';
-    $('resSub').textContent = kills === 0 ? 'مفيش درونات وقعت المرة دي. جرّب تاني.' :
-      (score >= 800 ? 'شغل نضيف، جامد!' : 'مش وحش، جرّب تاني وتجيب أعلى.');
+    $('resSub').textContent = 'عشت ' + mmss(survived) + ' ووصلت الموجة ' + wave + '. ' +
+      (kills === 0 ? 'مفيش درونات وقعت المرة دي.' : (score >= 800 ? 'شغل نضيف، جامد!' : 'جرّب تاني وتجيب أعلى.'));
     var fb = $('finalBoard');
     if (net.role !== 'solo' && net.players.length > 1) {
       var rows = net.players.slice().sort(function (a, b) { return (b.score || 0) - (a.score || 0); });
@@ -1048,12 +1093,60 @@
     }
     showResult();
   }
-  function checkAllDown() {
+  function checkDown() {
     if (net.role === 'guest') return;
     for (var i = 0; i < net.players.length; i++) {
-      if ((net.players[i].hp || 0) > 0) return;
+      if ((net.players[i].hp || 0) <= 0) { endRound(); return; }
     }
-    endRound();
+  }
+
+  // ---------- waves ----------
+  function mmss(s) {
+    s = Math.max(0, Math.floor(s));
+    return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
+  }
+  function wavePlan(n) {
+    return {
+      count: Math.min(12, 3 + n),
+      maxAlive: Math.min(6, 2 + Math.floor(n / 2)),
+      speed: 1 + Math.min(0.7, (n - 1) * 0.07),
+      cooldown: Math.max(1.5, 3.6 - (n - 1) * 0.18),
+      bigChance: Math.min(0.5, 0.15 + n * 0.05)
+    };
+  }
+  function startWave() {
+    var wp = wavePlan(wave);
+    waveTotal = wp.count; waveSpawned = 0; waveTime = 0; spawnTimer = 0.3; waveState = 'fight';
+    toast('الموجة ' + wave + ' — ' + wp.count + ' درونات', 2400);
+  }
+  function endWave(cleared) {
+    waveState = 'break';
+    breakTimer = 6;
+    if (net.role === 'guest') { toast('خلصت الموجة ' + wave + ' — استعد للموجة ' + (wave + 1), 3600); return; }
+    for (var i = 0; i < net.players.length; i++) {
+      var p = net.players[i];
+      if ((p.hp || 0) > 0) p.hp = Math.min(100, (p.hp || 0) + 8);
+    }
+    if (net.players[0]) health = net.players[0].hp;
+    if (cleared) score += 100;
+    toast(cleared ? ('خلصت الموجة ' + wave + ' (+100) — الموجة ' + (wave + 1) + ' بعد 6 ثواني') : ('الوقت خلص في الموجة ' + wave), 4000);
+  }
+  function updateWave(dt) {
+    if (waveState === 'break') {
+      breakTimer -= dt;
+      if (breakTimer <= 0) { wave++; startWave(); }
+      return;
+    }
+    waveTime += dt;
+    var wp = wavePlan(wave);
+    spawnTimer -= dt;
+    if (waveSpawned < waveTotal && drones.length < wp.maxAlive && spawnTimer <= 0) {
+      spawnDrone();
+      waveSpawned++;
+      spawnTimer = Math.max(0.7, 1.9 - wave * 0.08);
+    }
+    if (waveSpawned >= waveTotal && drones.length === 0) endWave(true);
+    else if (waveTime > 45) { drones.length = 0; endWave(false); }
   }
 
   // ---------- main loop ----------
@@ -1072,8 +1165,7 @@
 
     if (mode === 'play') {
       elapsed += dt;
-      timeLeft -= dt;
-      if (timeLeft < 0) timeLeft = 0;
+      survived += dt;
       if (net.role === 'guest') {
         syncGuestDrones(dt);
         if (performance.now() - net.lastPose > 90) {
@@ -1081,12 +1173,7 @@
           sendNet({ t: 'p', y: r1(yaw), p: r1(pitch) });
         }
       } else {
-        spawnTimer -= dt;
-        var maxDrones = Math.min(6, 2 + Math.floor(elapsed / 12));
-        if (spawnTimer <= 0 && drones.length < maxDrones) {
-          spawnDrone();
-          spawnTimer = Math.max(0.8, 2.4 - elapsed * 0.02);
-        }
+        updateWave(dt);
         updateDrones(dt);
         updateBolts(dt);
         if (net.role === 'host') {
@@ -1096,7 +1183,6 @@
             broadcastState();
           }
         }
-        if (timeLeft <= 0) endRound();
       }
     }
     updateParts(dt);
@@ -1195,6 +1281,10 @@
   window.LW = {
     endRound: endRound,
     spawn: spawnDrone,
+    hurt: function (i, amt) { damagePlayer(i || 0, amt || 10); },
+    killAll: function () { drones.length = 0; },
+    waveInfo: function () { return { wave: wave, state: waveState, breakTimer: r1(breakTimer), total: waveTotal, spawned: waveSpawned, waveTime: r1(waveTime), survived: r1(survived) }; },
+    audio: function () { return { ready: sfxReady, loaded: Object.keys(sfxBuf).length }; },
     startRound: hostStartRound,
     aim: function (y, p) { yawTarget = y; pitchTarget = p; yaw = y; pitch = p; },
     net: net,
