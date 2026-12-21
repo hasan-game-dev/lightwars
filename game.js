@@ -167,6 +167,12 @@
   var aimYaw = 0, lastRateAt = 0, alphaPrev = null, lastAlphaAt = 0, aimSource = 'none';
   var compassDead = false, compassJumps = 0, compassMove = 0, aimMove = 0;
   var lvAt = 0, lvCompass = 0, lvAim = 0, chipDeg = -1;
+  var sens = 0.40, frozen = false;
+  try {
+    var ms0 = /[?&]sens=([0-9.]+)/.exec(location.search);
+    if (ms0) { var sv1 = parseFloat(ms0[1]); if (sv1 >= 0.15 && sv1 <= 1.2) sens = sv1; }
+    else { var st0 = parseFloat(localStorage.getItem('lw_sens')); if (!isNaN(st0) && st0 >= 0.15 && st0 <= 1.2) sens = st0; }
+  } catch (e) {}
 
   function motionLive() { var n = performance.now(); return (n - lastRateAt < 500) || (n - lastAlphaAt < 500); }
 
@@ -377,6 +383,7 @@
     return null;
   }
   function updateDrones(dt) {
+    if (frozen) return;
     for (var i = drones.length - 1; i >= 0; i--) {
       var d = drones[i];
       d.ph += dt;
@@ -1182,6 +1189,7 @@
       try { localStorage.setItem('lw_best', String(bestScore)); } catch (e) {}
     }
     $('hud').classList.add('hide');
+    $('sensCtl').classList.add('hide');
     $('srcChip').classList.add('hide');
     $('motionWarn').classList.add('hide');
     $('rScore').textContent = String(score);
@@ -1318,7 +1326,7 @@
       'yaw ' + yaw.toFixed(2) + '  pitch ' + pitch.toFixed(2) +
         '  cam ' + (cameraOn ? 1 : 0) + '  drones ' + drones.length,
       'video ' + camInfo,
-      'aim ' + Math.round(aimYaw * 180 / Math.PI) + '\u00B0  src ' + srcLabel() +
+      'aim ' + Math.round(aimYaw * 180 / Math.PI) + '\u00B0  sens ' + sens.toFixed(2) + '  src ' + srcLabel() +
         '  cmp ' + (compassDead ? 'DEAD' : 'ok') + ' jumps ' + compassJumps +
         '  moved c' + Math.round(compassMove * 57.3) + '/a' + Math.round(aimMove * 57.3)
     ];
@@ -1394,7 +1402,7 @@
     if (dt > 0.06) dt = 0.06;
     if (dt <= 0) dt = 0.016;
 
-    yawTarget = aimYaw;
+    yawTarget = aimYaw * sens;
     headingDeg = ((aimYaw * 180 / Math.PI) % 360 + 360) % 360;
     var tau = 0.010;
     var ka = 1 - Math.exp(-dt / tau);
@@ -1463,6 +1471,7 @@
       updateBoard();
       liveness();
       updateMotionUi();
+      $('sensCtl').classList.remove('hide');
     }
   }
   function basisSet() { cam = basisOf(yaw, pitch); }
@@ -1480,6 +1489,15 @@
     multiMsg('');
     mode = 'menu';
   });
+  function setSens(v) {
+    sens = clamp(v, 0.15, 1.2);
+    $('sensVal').textContent = sens.toFixed(2);
+    try { localStorage.setItem('lw_sens', String(sens)); } catch (e) {}
+  }
+  $('sensUp').addEventListener('click', function (e) { e.stopPropagation(); setSens(sens + 0.05); });
+  $('sensDn').addEventListener('click', function (e) { e.stopPropagation(); setSens(sens - 0.05); });
+  setSens(sens);
+
   $('btnGateAnyway').addEventListener('click', function () {
     $('gate').classList.add('hide');
     $('start').classList.remove('hide');
@@ -1575,6 +1593,9 @@
       if (y !== undefined) { d.y = y; d.baseY = y; }
       return { x: r1(d.x), y: r1(d.y), z: r1(d.z) };
     },
+    sens: function () { return sens; },
+    freeze: function (v) { frozen = !!v; return frozen; },
+    setSens: function (v) { setSens(v); return sens; },
     inApp: function () { return inAppBrowser(); },
     intent: function () { return intentUrl(); },
     gateOpen: function () { return !$('gate').classList.contains('hide'); },

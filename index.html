@@ -87,6 +87,12 @@
     font-size:12px;line-height:1.65;color:#ffe6bd;text-align:right}
   #motionWarn b{color:#ffd166}
   #motionWarn.hide{display:none}
+  #sensCtl{position:fixed;left:12px;bottom:calc(118px + env(safe-area-inset-bottom));z-index:5;display:flex;
+    flex-direction:column;align-items:center;gap:5px;pointer-events:auto}
+  #sensCtl.hide{display:none}
+  #sensCtl button{width:38px;height:38px;border-radius:12px;padding:0;margin:0;font-size:19px;font-weight:700;
+    color:#bfe8f6;background:rgba(8,16,26,.72);border:1px solid rgba(63,230,255,.35);box-shadow:none}
+  #sensVal{font-size:10px;color:#8fc6d8;letter-spacing:.5px}
   #toast{position:fixed;left:50%;bottom:calc(26px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:6;
     max-width:88vw;padding:10px 16px;border-radius:12px;font-size:12.5px;line-height:1.6;background:rgba(10,22,34,.92);
     border:1px solid rgba(63,230,255,.3);color:#cfeaf5;text-align:center;opacity:0;transition:opacity .3s;pointer-events:none}
@@ -160,6 +166,11 @@
   <button id="btnHome" class="ghost">القائمة</button>
 </div>
 
+<div id="sensCtl" class="hide">
+  <button id="sensUp">+</button>
+  <span id="sensVal">0.40</span>
+  <button id="sensDn">−</button>
+</div>
 <div id="srcChip" class="hide">حركة: —</div>
 <div id="motionWarn" class="hide">
   <b>الموبايل مش بيبعت حركة</b> — التصويب بالسحب على الشاشة دلوقتي.<br>
