@@ -3,7 +3,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var camEl = $('cam'), cv = $('game'), ctx = cv.getContext('2d');
 
-  var FOV = 85 * Math.PI / 180;
+  var FOV = 76 * Math.PI / 180;
   var W = 1, H = 1, DPR = 1, focal = 600, EYE = 1.5;
 
   function resize() {
@@ -310,11 +310,11 @@
     var wp = wavePlan(wave);
     var big = Math.random() < wp.bigChance;
     var b = (bearing === undefined) ? yaw + rand(-0.6, 0.6) : bearing;
-    var dd = dist || rand(5.5, big ? 8.5 : 11);
+    var dd = dist || rand(4.5, big ? 9 : 13);
     var d = {
       id: droneSeq++,
       x: Math.sin(b) * dd, z: Math.cos(b) * dd,
-      y: rand(1.1, 2.5), baseY: rand(1.1, 2.5), r: dd,
+      y: rand(0.6, 3.0), baseY: rand(0.6, 3.0), r: dd,
       vx: rand(-0.6, 0.6) * wp.speed, vz: rand(-0.6, 0.6) * wp.speed, drift: (rand(-0.55, 0.55) || 0.3) * wp.speed,
       ph: rand(0, 6.28), spin: rand(0, 6.28),
       hp: big ? 3 : 2, maxhp: big ? 3 : 2, big: big,
@@ -343,8 +343,8 @@
       d.z += tz * d.drift * dt;
       d.x += d.vx * dt; d.z += d.vz * dt;
       d.vx *= 0.985; d.vz *= 0.985;
-      if (Math.random() < dt * 0.6) { d.vx += rand(-2, 2); d.vz += rand(-2, 2); }
-      d.y = d.baseY + Math.sin(d.ph * 1.5) * 0.16;
+      if (Math.random() < dt * 0.25) { d.vx += rand(-0.9, 0.9); d.vz += rand(-0.9, 0.9); }
+      d.y = d.baseY + Math.sin(d.ph * 1.1) * 0.28;
 
       if (d.charge > 0) {
         d.charge -= dt;
@@ -451,8 +451,8 @@
   }
 
   function muzzlePos() {
-    var a = Math.atan2(H / 2 - H * 0.72, W / 2 - W * 0.72);
-    return { x: W * 0.72, y: H * 0.72, a: a };
+    var gx = W * 0.775, gy = H * 0.945;
+    return { x: gx, y: gy, a: Math.atan2(H / 2 - gy, W / 2 - gx) };
   }
   function fire() {
     if (mode !== 'play') return;
@@ -521,10 +521,30 @@
     ctx.restore();
   }
   function drawDrones() {
-    var list = [];
-    for (var i = 0; i < drones.length; i++) {
-      var p = project(drones[i].x, drones[i].y, drones[i].z);
-      if (p) list.push({ d: drones[i], p: p });
+    var list = [], i, d, p;
+    for (i = 0; i < drones.length; i++) {
+      d = drones[i];
+      p = project(d.x, d.y, d.z);
+      if (!p) { d.sx = undefined; continue; }
+      if (d.sx === undefined) { d.sx = p.x; d.sy = p.y; d.ss = p.s; }
+      else {
+        d.sx += (p.x - d.sx) * 0.35;
+        d.sy += (p.y - d.sy) * 0.35;
+        d.ss += (p.s - d.ss) * 0.35;
+      }
+      // ground shadow: strong depth cue
+      var g = project(d.x, 0.03, d.z);
+      if (g) {
+        var sr = clamp(g.s * 0.35, 4, 90);
+        ctx.save();
+        ctx.globalAlpha = clamp(0.32 - g.z * 0.012, 0.05, 0.32);
+        ctx.fillStyle = '#03121a';
+        ctx.beginPath();
+        ctx.ellipse(g.x, g.y, sr, sr * 0.32, 0, 0, 6.283);
+        ctx.fill();
+        ctx.restore();
+      }
+      list.push({ d: d, p: { x: d.sx, y: d.sy, z: p.z, s: d.ss } });
     }
     list.sort(function (a, b) { return b.p.z - a.p.z; });
     for (var k = 0; k < list.length; k++) drawDrone(list[k].d, list[k].p);
@@ -557,7 +577,7 @@
     ctx.globalAlpha = 1;
   }
   function drawGun() {
-    var m = muzzlePos(), a = m.a, k = Math.min(W, H) / 470, back = recoil * 16 * k;
+    var m = muzzlePos(), a = m.a, k = Math.min(W, H) / 590, back = recoil * 14 * k;
     ctx.save();
     ctx.translate(m.x + Math.cos(a) * back, m.y + Math.sin(a) * back);
     ctx.rotate(a + Math.PI);
@@ -1147,6 +1167,26 @@
   }
 
   // ---------- compass + debug ----------
+  function drawHorizon() {
+    var hy = H / 2 + focal * Math.tan(pitch);
+    if (hy < -80 || hy > H + 80) return;
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = 'rgba(140,235,255,0.85)';
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([16, 12]);
+    ctx.beginPath();
+    ctx.moveTo(0, hy);
+    ctx.lineTo(W, hy);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 0.22;
+    ctx.beginPath();
+    ctx.moveTo(W / 2 - 26, hy); ctx.lineTo(W / 2 - 8, hy);
+    ctx.moveTo(W / 2 + 8, hy); ctx.lineTo(W / 2 + 26, hy);
+    ctx.stroke();
+    ctx.restore();
+  }
   function drawCompass() {
     var w = Math.min(W * 0.46, 230), cx = W / 2, y = 34, span = 90;
     ctx.save();
@@ -1304,6 +1344,7 @@
 
     if (mode === 'play') {
       drawCompass();
+      drawHorizon();
       drawOffscreenHints();
       drawPlayers();
       drawDrones();
@@ -1384,7 +1425,17 @@
       var d = drones[i];
       if (!d) return null;
       var p = project(d.x, d.y, d.z);
-      return p ? { x: r1(p.x), y: r1(p.y), z: r1(p.z) } : null;
+      return p ? { x: r1(p.x), y: r1(p.y), z: r1(p.z), r: r1(p.s * 0.42) } : null;
+    },
+    place: function (bearingDeg, dist, y) {
+      var b = bearingDeg * Math.PI / 180;
+      var d = spawnDrone(b, dist);
+      if (y !== undefined) { d.y = y; d.baseY = y; }
+      return { x: r1(d.x), y: r1(d.y), z: r1(d.z) };
+    },
+    gun: function () {
+      var m = muzzlePos();
+      return { x: r1(m.x), y: r1(m.y), screenH: H, screenW: W, angleToCentre: r1(Math.atan2(H / 2 - m.y, W / 2 - m.x) * 180 / Math.PI) };
     },
     sensor: function () {
       return { src: oriSrc, heading: r1(headingDeg), yaw: r1(yaw), pitch: r1(pitch), hasOrient: hasOrient,
