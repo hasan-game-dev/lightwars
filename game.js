@@ -136,23 +136,62 @@
   }
 
   // ---------- orientation ----------
+  var oriSrc = 'none', oriEvents = 0, absEvents = 0, motEvents = 0;
+  var lastAlphaSeen = null, lastBetaSeen = null, lastGammaSeen = null, lastRate = null;
+  var lastGyroAt = 0, headingDeg = 0, debugOn = false, debugCache = '';
+  var pressTimer = 0;
+
+  function setHeading(yRad) {
+    if (!orientReady) { yawTarget = yRad; yaw = yRad; orientReady = true; }
+    else yawTarget += norm(yRad - yawTarget);
+    headingDeg = ((yRad * 180 / Math.PI) % 360 + 360) % 360;
+  }
   function onOrientation(e) {
-    var alpha = e.alpha;
-    if (typeof e.webkitCompassHeading === 'number') alpha = 360 - e.webkitCompassHeading;
-    if (alpha === null || alpha === undefined || e.beta === null || e.beta === undefined) return;
     var now = performance.now();
     if (now - lastOrientAt < 8) return;
     lastOrientAt = now;
+    oriEvents++;
+    if (e.beta !== null && e.beta !== undefined) {
+      lastBetaSeen = e.beta;
+      pitchTarget = clamp((e.beta - 90) * Math.PI / 180, -1.0, 1.0);
+      hasOrient = true;
+    }
+    if (e.gamma !== null && e.gamma !== undefined) lastGammaSeen = e.gamma;
+    var abs = (e.absolute === true) || (typeof e.webkitCompassHeading === 'number');
+    var a = (typeof e.webkitCompassHeading === 'number') ? (360 - e.webkitCompassHeading) : e.alpha;
+    if (a === null || a === undefined) return;
+    lastAlphaSeen = a;
+    if (abs) {
+      absEvents++;
+      oriSrc = 'absolute';
+      setHeading(-a * Math.PI / 180);
+      hasOrient = true;
+    } else if (oriSrc !== 'absolute') {
+      oriSrc = 'alpha';
+      setHeading(-a * Math.PI / 180);
+      hasOrient = true;
+    }
+  }
+  function onMotion(e) {
+    var rr = e.rotationRate;
+    if (!rr || rr.alpha === null || rr.alpha === undefined) return;
+    motEvents++;
+    lastRate = rr.alpha;
+    var now = performance.now();
+    var dt = lastGyroAt ? (now - lastGyroAt) / 1000 : 0;
+    lastGyroAt = now;
+    if (oriSrc === 'absolute' || oriSrc === 'alpha') return;
+    if (dt <= 0 || dt > 0.2) return;
+    oriSrc = 'gyro';
     hasOrient = true;
-    var y = -alpha * Math.PI / 180;
-    if (!orientReady) { yawTarget = y; yaw = y; orientReady = true; }
-    else yawTarget += norm(y - yawTarget);
-    pitchTarget = clamp((e.beta - 90) * Math.PI / 180, -1.0, 1.0);
+    yawTarget += -rr.alpha * Math.PI / 180 * dt;
+    headingDeg = ((yawTarget * 180 / Math.PI) % 360 + 360) % 360;
   }
   function attachOrientation() {
     try {
       if ('ondeviceorientationabsolute' in window) window.addEventListener('deviceorientationabsolute', onOrientation, true);
       window.addEventListener('deviceorientation', onOrientation, true);
+      window.addEventListener('devicemotion', onMotion, true);
     } catch (e) {}
   }
   function requestOrientationPermission() {
@@ -171,18 +210,25 @@
     if (mode !== 'play') return;
     drag = { x: ev.clientX, y: ev.clientY, moved: false, t: performance.now() };
     try { cv.setPointerCapture(ev.pointerId); } catch (e) {}
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(function () {
+      debugOn = !debugOn;
+      if (drag) drag.moved = true;
+    }, 650);
   });
   cv.addEventListener('pointermove', function (ev) {
     if (!drag || mode !== 'play') return;
     var dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 10) drag.moved = true;
     if (drag.moved && !hasOrient) {
+      oriSrc = 'drag';
       yawTarget += dx * 0.005;
       pitchTarget = clamp(pitchTarget + dy * 0.004, -1.0, 1.0);
       drag.x = ev.clientX; drag.y = ev.clientY;
     }
   });
   cv.addEventListener('pointerup', function () {
+    clearTimeout(pressTimer);
     if (mode !== 'play') { drag = null; return; }
     if (drag && !drag.moved && performance.now() - drag.t < 600) fire();
     drag = null;
@@ -1100,6 +1146,55 @@
     }
   }
 
+  // ---------- compass + debug ----------
+  function drawCompass() {
+    var w = Math.min(W * 0.46, 230), cx = W / 2, y = 34, span = 90;
+    ctx.save();
+    ctx.globalAlpha = 0.6;
+    ctx.strokeStyle = 'rgba(63,230,255,0.85)';
+    ctx.fillStyle = 'rgba(63,230,255,0.85)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(cx - w / 2, y); ctx.lineTo(cx + w / 2, y); ctx.stroke();
+    for (var d = -span; d <= span; d += 15) {
+      var hd = ((headingDeg + d) % 360 + 360) % 360;
+      var x = cx + (d / span) * (w / 2);
+      var major = Math.abs(hd % 90) < 7.5 || Math.abs((hd % 90) - 90) < 7.5;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + (major ? 9 : 5)); ctx.stroke();
+      if (major) {
+        ctx.font = '600 10px system-ui,sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(String(Math.round(hd / 90) * 90 % 360), x, y - 5);
+      }
+    }
+    ctx.fillStyle = 'rgba(255,226,122,0.95)';
+    ctx.beginPath(); ctx.moveTo(cx, y + 11); ctx.lineTo(cx - 5, y + 18); ctx.lineTo(cx + 5, y + 18); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+  function drawDebug() {
+    if (!debugOn) return;
+    var lines = [
+      'src ' + oriSrc + '   hdg ' + headingDeg.toFixed(0) + '\u00B0',
+      'alpha ' + (lastAlphaSeen === null ? '-' : lastAlphaSeen.toFixed(1)) +
+        '  beta ' + (lastBetaSeen === null ? '-' : lastBetaSeen.toFixed(1)) +
+        '  gamma ' + (lastGammaSeen === null ? '-' : lastGammaSeen.toFixed(1)),
+      'abs ' + absEvents + '  ori ' + oriEvents + '  mot ' + motEvents +
+        '  rate ' + (lastRate === null ? '-' : lastRate.toFixed(1)),
+      'yaw ' + yaw.toFixed(2) + '  pitch ' + pitch.toFixed(2) +
+        '  cam ' + (cameraOn ? 1 : 0) + '  drones ' + drones.length
+    ];
+    ctx.save();
+    ctx.font = '11px ui-monospace,Menlo,monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    var wBox = 0;
+    for (var i = 0; i < lines.length; i++) wBox = Math.max(wBox, ctx.measureText(lines[i]).width);
+    ctx.fillStyle = 'rgba(0,0,0,0.62)';
+    ctx.fillRect(8, H - 8 - lines.length * 15 - 10, wBox + 16, lines.length * 15 + 12);
+    ctx.fillStyle = '#8ef7ff';
+    for (var j = 0; j < lines.length; j++) ctx.fillText(lines[j], 16, H - 8 - lines.length * 15 - 4 + j * 15);
+    ctx.restore();
+  }
+
   // ---------- waves ----------
   function mmss(s) {
     s = Math.max(0, Math.floor(s));
@@ -1208,6 +1303,7 @@
     }
 
     if (mode === 'play') {
+      drawCompass();
       drawOffscreenHints();
       drawPlayers();
       drawDrones();
@@ -1217,6 +1313,7 @@
       drawGun();
       drawCrosshair();
       drawOverlays();
+      drawDebug();
       syncHud();
       updateBoard();
     }
@@ -1283,6 +1380,17 @@
     spawn: spawnDrone,
     hurt: function (i, amt) { damagePlayer(i || 0, amt || 10); },
     killAll: function () { drones.length = 0; },
+    screenOf: function (i) {
+      var d = drones[i];
+      if (!d) return null;
+      var p = project(d.x, d.y, d.z);
+      return p ? { x: r1(p.x), y: r1(p.y), z: r1(p.z) } : null;
+    },
+    sensor: function () {
+      return { src: oriSrc, heading: r1(headingDeg), yaw: r1(yaw), pitch: r1(pitch), hasOrient: hasOrient,
+        alpha: lastAlphaSeen, beta: lastBetaSeen, absEvents: absEvents, oriEvents: oriEvents, motEvents: motEvents };
+    },
+    debug: function (v) { debugOn = !!v; return debugOn; },
     waveInfo: function () { return { wave: wave, state: waveState, breakTimer: r1(breakTimer), total: waveTotal, spawned: waveSpawned, waveTime: r1(waveTime), survived: r1(survived) }; },
     audio: function () { return { ready: sfxReady, loaded: Object.keys(sfxBuf).length }; },
     startRound: hostStartRound,
@@ -1299,6 +1407,7 @@
     }
   };
 
+  try { if (/[?&]debug=1/.test(location.search)) debugOn = true; } catch (e) {}
   resize();
   $('bestline').textContent = 'أفضل نتيجة ليك: ' + bestScore;
   requestAnimationFrame(frame);
