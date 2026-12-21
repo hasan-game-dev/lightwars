@@ -9,86 +9,78 @@
 <title>حرب الليزر</title>
 <link rel="icon" href="data:,">
 <style>
-  :root{
-    --neon:#3fe6ff;
-    --hot:#ff3b5c;
-    --ok:#6dffa1;
-    --ink:#eaf6ff;
-  }
+  :root{--neon:#3fe6ff;--hot:#ff3b5c;--ok:#6dffa1;--ink:#eaf6ff}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-  html,body{
-    margin:0;padding:0;height:100%;overflow:hidden;background:#05070c;color:var(--ink);
+  html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#05070c;color:var(--ink);
     font-family:"Noto Kufi Arabic","Segoe UI",system-ui,-apple-system,Roboto,Tahoma,Arial,sans-serif;
-    -webkit-user-select:none;user-select:none;touch-action:none;overscroll-behavior:none;
-  }
+    -webkit-user-select:none;user-select:none;touch-action:none;overscroll-behavior:none}
   #cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#05070c;display:none;z-index:0}
   #cam.on{display:block}
   #game{position:fixed;inset:0;width:100%;height:100%;display:block;z-index:1}
 
-  /* ---------- HUD ---------- */
   #hud{position:fixed;inset:0;z-index:3;pointer-events:none;padding:calc(10px + env(safe-area-inset-top)) 12px 12px}
   #hud.hide{display:none}
   .top{display:flex;gap:8px;align-items:flex-start;justify-content:space-between}
-  .pill{
-    display:flex;flex-direction:column;align-items:center;gap:2px;
-    background:rgba(8,16,26,.52);border:1px solid rgba(63,230,255,.28);
-    border-radius:14px;padding:6px 12px;min-width:74px;
-    box-shadow:0 0 18px rgba(0,0,0,.35) inset;
-    backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
-  }
+  .pill{display:flex;flex-direction:column;align-items:center;gap:2px;background:rgba(8,16,26,.52);
+    border:1px solid rgba(63,230,255,.28);border-radius:14px;padding:6px 12px;min-width:74px;
+    box-shadow:0 0 18px rgba(0,0,0,.35) inset;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
   .pill .lbl{font-size:10px;letter-spacing:.5px;color:#8fc6d8}
   .pill b{font-size:19px;font-weight:700;color:#fff;line-height:1.1}
   .pill.time b{color:var(--neon)}
   .pill.score b{color:#ffe27a}
-  .hpwrap{
-    display:flex;align-items:center;gap:7px;background:rgba(8,16,26,.52);
+  .hpwrap{display:flex;align-items:center;gap:7px;background:rgba(8,16,26,.52);
     border:1px solid rgba(63,230,255,.22);border-radius:14px;padding:7px 10px;margin-top:8px;
-    backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
-  }
+    backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
   .hpwrap span{font-size:10px;color:#8fc6d8}
   .hptrack{flex:1;height:8px;border-radius:6px;background:rgba(255,255,255,.12);overflow:hidden}
   #hfill{display:block;height:100%;width:100%;border-radius:6px;background:linear-gradient(90deg,#3fe6ff,#6dffa1);transition:width .18s linear,background .3s}
   #hfill.low{background:linear-gradient(90deg,#ff3b5c,#ff8a3d)}
+  #board{margin-top:8px;display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:#cfe9f4}
+  #board.hide{display:none}
+  #board .row{display:flex;justify-content:space-between;gap:10px;background:rgba(8,16,26,.45);
+    border-radius:9px;padding:3px 9px;border:1px solid rgba(63,230,255,.14)}
+  #board .row.me{border-color:rgba(255,226,122,.45);color:#ffe27a}
 
-  /* ---------- screens ---------- */
-  .screen{
-    position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;
-    text-align:center;padding:28px 24px calc(28px + env(safe-area-inset-bottom));
-    background:radial-gradient(120% 90% at 50% 0%,rgba(10,32,52,.92) 0%,rgba(4,7,12,.97) 70%);
-  }
+  .screen{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    text-align:center;padding:26px 22px calc(26px + env(safe-area-inset-bottom));
+    background:radial-gradient(120% 90% at 50% 0%,rgba(10,32,52,.93) 0%,rgba(4,7,12,.97) 70%);overflow-y:auto}
   .screen.hide{display:none}
-  .screen h1{
-    font-size:clamp(30px,10vw,46px);margin:0 0 6px;letter-spacing:1px;
-    color:#fff;text-shadow:0 0 22px rgba(63,230,255,.65),0 0 4px rgba(63,230,255,.9);
-  }
-  .screen h2{font-size:clamp(22px,7vw,30px);margin:0 0 4px;color:#fff}
-  .tag{
-    font-size:12px;color:var(--neon);letter-spacing:2px;margin:0 0 18px;
-    border:1px solid rgba(63,230,255,.35);border-radius:999px;padding:4px 14px;
-  }
-  .screen p{font-size:14px;line-height:1.75;color:#b9d6e4;margin:0 0 10px;max-width:22em}
-  .screen p.tiny{font-size:11.5px;color:#7d9aa8;margin-top:14px;max-width:20em}
-  button{
-    font-family:inherit;font-size:18px;font-weight:700;color:#03151c;cursor:pointer;
-    border:0;border-radius:16px;padding:15px 40px;margin-top:14px;
-    background:linear-gradient(180deg,#7ff3ff,#25c8e6);
-    box-shadow:0 10px 30px rgba(37,200,230,.35),0 0 0 1px rgba(255,255,255,.35) inset;
-  }
+  .screen h1{font-size:clamp(28px,9.5vw,44px);margin:0 0 6px;letter-spacing:1px;color:#fff;
+    text-shadow:0 0 22px rgba(63,230,255,.65),0 0 4px rgba(63,230,255,.9)}
+  .screen h2{font-size:clamp(21px,6.6vw,29px);margin:0 0 6px;color:#fff}
+  .tag{font-size:12px;color:var(--neon);letter-spacing:2px;margin:0 0 16px;
+    border:1px solid rgba(63,230,255,.35);border-radius:999px;padding:4px 14px}
+  .screen p{font-size:13.5px;line-height:1.75;color:#b9d6e4;margin:0 0 10px;max-width:22em}
+  .screen p.tiny{font-size:11.5px;color:#7d9aa8;margin-top:12px;max-width:20em}
+  button{font-family:inherit;font-size:17px;font-weight:700;color:#03151c;cursor:pointer;border:0;border-radius:16px;
+    padding:14px 34px;margin-top:12px;background:linear-gradient(180deg,#7ff3ff,#25c8e6);
+    box-shadow:0 10px 30px rgba(37,200,230,.35),0 0 0 1px rgba(255,255,255,.35) inset}
   button:active{transform:translateY(1px) scale(.99)}
-  .stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0 4px;width:min(360px,88vw)}
+  button.ghost{background:transparent;color:#bfe8f6;border:1px solid rgba(63,230,255,.4);box-shadow:none;font-size:15px;padding:11px 26px}
+  .stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0 4px;width:min(360px,88vw)}
   .stat{background:rgba(10,22,34,.75);border:1px solid rgba(63,230,255,.2);border-radius:14px;padding:10px 8px}
   .stat .k{font-size:11px;color:#8fc6d8;display:block;margin-bottom:3px}
-  .stat .v{font-size:22px;font-weight:700;color:#fff}
+  .stat .v{font-size:21px;font-weight:700;color:#fff}
   .stat.gold .v{color:#ffe27a}
-  #bestline{font-size:12.5px;color:#8fc6d8;margin-top:12px}
+  #bestline{font-size:12.5px;color:#8fc6d8;margin-top:10px}
+  #finalBoard{width:min(340px,86vw);margin-top:12px;display:none;flex-direction:column;gap:5px;font-size:13px}
+  #finalBoard .row{display:flex;justify-content:space-between;background:rgba(10,22,34,.8);
+    border:1px solid rgba(63,230,255,.18);border-radius:10px;padding:6px 12px}
+  #finalBoard .row.me{border-color:rgba(255,226,122,.5);color:#ffe27a}
 
-  /* ---------- toast ---------- */
-  #toast{
-    position:fixed;left:50%;bottom:calc(26px + env(safe-area-inset-bottom));transform:translateX(-50%);
-    z-index:6;max-width:88vw;padding:10px 16px;border-radius:12px;font-size:12.5px;line-height:1.6;
-    background:rgba(10,22,34,.9);border:1px solid rgba(63,230,255,.3);color:#cfeaf5;text-align:center;
-    opacity:0;transition:opacity .3s;pointer-events:none;
-  }
+  .joinrow{display:flex;gap:8px;align-items:center;margin-top:6px}
+  #codeInput{font-family:inherit;font-size:24px;letter-spacing:8px;text-align:center;width:170px;padding:10px 8px;
+    border-radius:14px;border:1px solid rgba(63,230,255,.45);background:rgba(6,14,22,.85);color:#fff;
+    text-transform:uppercase;direction:ltr}
+  #codeInput::placeholder{letter-spacing:2px;font-size:15px;color:#4f7285}
+  #codeBig{font-size:52px;letter-spacing:14px;font-weight:700;color:#fff;direction:ltr;
+    text-shadow:0 0 26px rgba(63,230,255,.8);margin:6px 0 2px}
+  .plist{display:flex;flex-direction:column;gap:6px;margin:10px 0;font-size:13.5px;min-height:24px;color:#cfe9f4}
+  .plist .row{background:rgba(10,22,34,.7);border:1px solid rgba(63,230,255,.2);border-radius:10px;padding:6px 14px;min-width:180px}
+  .plist .row.me{border-color:rgba(255,226,122,.5);color:#ffe27a}
+  #toast{position:fixed;left:50%;bottom:calc(26px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:6;
+    max-width:88vw;padding:10px 16px;border-radius:12px;font-size:12.5px;line-height:1.6;background:rgba(10,22,34,.92);
+    border:1px solid rgba(63,230,255,.3);color:#cfeaf5;text-align:center;opacity:0;transition:opacity .3s;pointer-events:none}
   #toast.on{opacity:1}
 </style>
 </head>
@@ -102,14 +94,37 @@
     <div class="pill time"><span class="lbl">الوقت</span><b id="timeV">1:30</b></div>
   </div>
   <div class="hpwrap"><span>الصحة</span><div class="hptrack"><i id="hfill"></i></div></div>
+  <div id="board" class="hide"></div>
 </div>
 
 <div id="start" class="screen">
   <div class="tag">ليزر تاج · نسخة 1</div>
   <h1>حرب الليزر</h1>
   <p>الموبايل هو السلاح. وجّه الموبايل حوالين الأوضة، والدرونات هتظهر قصادك، ودوس على الشاشة عشان تضرب ليزر.</p>
-  <button id="btnStart">يلا نبدأ</button>
+  <button id="btnSolo">العب لوحدك</button>
+  <button id="btnMulti" class="ghost">العب مع أصحابك</button>
   <p class="tiny" id="startNote">هيسألك تسمح بالكاميرا عشان تشوف أوضتك. لو مش موجودة، هنلعب في أوضة مرسومة.</p>
+</div>
+
+<div id="multi" class="screen hide">
+  <h2>لعب مع أصحابك</h2>
+  <p>اعمل أوضة وابعت الكود لأصحابك، أو ادخل بكود أوضة موجودة. الكود 4 حروف.</p>
+  <button id="btnCreate">اعمل أوضة</button>
+  <div class="joinrow">
+    <input id="codeInput" maxlength="4" placeholder="الكود" inputmode="latin" autocapitalize="characters" autocomplete="off" spellcheck="false">
+    <button id="btnJoin">دخول</button>
+  </div>
+  <p class="tiny" id="multiMsg"></p>
+  <button id="btnBack" class="ghost">رجوع</button>
+</div>
+
+<div id="lobby" class="screen hide">
+  <div class="tag">الأوضة</div>
+  <div id="codeBig">----</div>
+  <p id="lobbyMsg">ابعت الكود لأصحابك</p>
+  <div id="playerList" class="plist"></div>
+  <button id="btnHostStart">ابدأ الجولة</button>
+  <button id="btnLeave" class="ghost">خروج</button>
 </div>
 
 <div id="result" class="screen hide">
@@ -121,12 +136,15 @@
     <div class="stat"><span class="k">دقة التصويب</span><span class="v" id="rAcc">0%</span></div>
     <div class="stat"><span class="k">الصحة الباقية</span><span class="v" id="rHp">0</span></div>
   </div>
+  <div id="finalBoard"></div>
   <div id="bestline">أفضل نتيجة ليك: 0</div>
   <button id="btnAgain">العب تاني</button>
+  <button id="btnHome" class="ghost">القائمة</button>
 </div>
 
 <div id="toast"></div>
 
+<script src="peerjs.min.js"></script>
 <script src="game.js"></script>
 </body>
 </html>

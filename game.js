@@ -1,14 +1,10 @@
 'use strict';
 (function () {
   var $ = function (id) { return document.getElementById(id); };
+  var camEl = $('cam'), cv = $('game'), ctx = cv.getContext('2d');
 
-  var camEl = $('cam');
-  var cv = $('game');
-  var ctx = cv.getContext('2d');
-
-  var FOV = 78 * Math.PI / 180;
-  var W = 1, H = 1, DPR = 1, focal = 600;
-  var EYE = 1.5;
+  var FOV = 85 * Math.PI / 180;
+  var W = 1, H = 1, DPR = 1, focal = 600, EYE = 1.5;
 
   function resize() {
     W = Math.max(1, window.innerWidth);
@@ -24,27 +20,27 @@
   window.addEventListener('resize', resize);
   window.addEventListener('orientationchange', function () { setTimeout(resize, 250); });
 
-  // ---------------- state ----------------
-  var mode = 'menu';           // menu | play | result
+  // ---------- state ----------
+  var mode = 'menu';            // menu | lobby | play | result
   var cameraOn = false;
-  var hasOrient = false;
-  var lastOrientAt = 0;
+  var hasOrient = false, lastOrientAt = 0, orientReady = false;
   var yaw = 0, pitch = 0, yawTarget = 0, pitchTarget = 0;
-  var orientReady = false;
-
-  var score = 0, kills = 0, shots = 0, hitShots = 0;
-  var health = 100, timeLeft = 90, elapsed = 0;
+  var score = 0, kills = 0, shots = 0, hitShots = 0, health = 100, timeLeft = 90, elapsed = 0;
   var drones = [], bolts = [], parts = [], tracers = [];
-  var spawnTimer = 0, lastShot = 0, recoil = 0, muzzleT = 0, hitFlash = 0, dmgFlash = 0;
-  var lock = null;
+  var spawnTimer = 0, lastShot = 0, recoil = 0, muzzleT = 0, hitFlash = 0, dmgFlash = 0, lock = null;
   var bestScore = 0;
   try { bestScore = parseInt(localStorage.getItem('lw_best') || '0', 10) || 0; } catch (e) { bestScore = 0; }
+  var toastTimer = 0, droneSeq = 1;
 
-  var toastTimer = 0;
+  var net = {
+    role: 'solo', code: '', peer: null, conns: [], conn: null,
+    players: [], myId: 0, started: false, lastState: 0, joinTimer: 0, pending: false
+  };
 
   function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
   function rand(a, b) { return a + Math.random() * (b - a); }
   function norm(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }
+  function r1(v) { return Math.round(v * 100) / 100; }
 
   function toast(msg, ms) {
     var t = $('toast');
@@ -53,62 +49,34 @@
     toastTimer = (ms || 4200) / 1000;
   }
 
-  // ---------------- audio ----------------
+  // ---------- audio ----------
   var actx = null;
   function initAudio() {
     try {
-      if (!actx) {
-        var AC = window.AudioContext || window.webkitAudioContext;
-        if (AC) actx = new AC();
-      }
+      if (!actx) { var AC = window.AudioContext || window.webkitAudioContext; if (AC) actx = new AC(); }
       if (actx && actx.state === 'suspended') actx.resume();
     } catch (e) { actx = null; }
   }
-  function sndLaser(hit) {
+  function tone(type, f0, f1, dur, vol) {
     if (!actx) return;
     try {
-      var t = actx.currentTime;
-      var o = actx.createOscillator(), g = actx.createGain();
-      o.type = 'sawtooth';
-      o.frequency.setValueAtTime(hit ? 1500 : 1200, t);
-      o.frequency.exponentialRampToValueAtTime(hit ? 240 : 320, t + 0.12);
-      g.gain.setValueAtTime(0.055, t);
-      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.14);
+      var t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(f0, t);
+      o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + dur + 0.02);
       o.connect(g); g.connect(actx.destination);
-      o.start(t); o.stop(t + 0.16);
+      o.start(t); o.stop(t + dur + 0.04);
     } catch (e) {}
   }
-  function sndPop() {
-    if (!actx) return;
-    try {
-      var t = actx.currentTime;
-      var o = actx.createOscillator(), g = actx.createGain();
-      o.type = 'square';
-      o.frequency.setValueAtTime(420, t);
-      o.frequency.exponentialRampToValueAtTime(70, t + 0.22);
-      g.gain.setValueAtTime(0.09, t);
-      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.24);
-      o.connect(g); g.connect(actx.destination);
-      o.start(t); o.stop(t + 0.26);
-    } catch (e) {}
-  }
-  function sndHurt() {
-    if (!actx) return;
-    try {
-      var t = actx.currentTime;
-      var o = actx.createOscillator(), g = actx.createGain();
-      o.type = 'triangle';
-      o.frequency.setValueAtTime(180, t);
-      o.frequency.exponentialRampToValueAtTime(60, t + 0.3);
-      g.gain.setValueAtTime(0.12, t);
-      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.32);
-      o.connect(g); g.connect(actx.destination);
-      o.start(t); o.stop(t + 0.34);
-    } catch (e) {}
-  }
+  function sndLaser(hit) { tone('sawtooth', hit ? 1500 : 1200, hit ? 240 : 320, 0.12, 0.05); }
+  function sndPop() { tone('square', 420, 70, 0.22, 0.09); }
+  function sndHurt() { tone('triangle', 180, 60, 0.3, 0.11); }
+  function sndJoin() { tone('sine', 700, 1100, 0.16, 0.06); }
   function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {} }
 
-  // ---------------- camera ----------------
+  // ---------- camera ----------
   function startCamera() {
     return new Promise(function (resolve) {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { resolve(false); return; }
@@ -123,40 +91,34 @@
         camEl.setAttribute('playsinline', '');
         camEl.muted = true;
         var p = camEl.play();
-        if (p && p.then) p.then(function () { cameraOn = true; finish(true); }, function () { cameraOn = true; finish(true); });
-        else { cameraOn = true; finish(true); }
+        cameraOn = true;
         camEl.classList.add('on');
+        if (p && p.then) p.then(function () { finish(true); }, function () { finish(true); });
+        else finish(true);
       }).catch(function () { cameraOn = false; camEl.classList.remove('on'); finish(false); });
     });
   }
 
-  // ---------------- orientation ----------------
-  var lastAlpha = null;
+  // ---------- orientation ----------
   function onOrientation(e) {
     var alpha = e.alpha;
     if (typeof e.webkitCompassHeading === 'number') alpha = 360 - e.webkitCompassHeading;
     if (alpha === null || alpha === undefined || e.beta === null || e.beta === undefined) return;
     var now = performance.now();
-    if (now - lastOrientAt < 8) return;   // cap at ~120Hz
+    if (now - lastOrientAt < 8) return;
     lastOrientAt = now;
     hasOrient = true;
-
     var y = -alpha * Math.PI / 180;
     if (!orientReady) { yawTarget = y; yaw = y; orientReady = true; }
-    else { yawTarget += norm(y - yawTarget); }
-
+    else yawTarget += norm(y - yawTarget);
     pitchTarget = clamp((e.beta - 90) * Math.PI / 180, -1.0, 1.0);
   }
-
   function attachOrientation() {
     try {
-      if ('ondeviceorientationabsolute' in window) {
-        window.addEventListener('deviceorientationabsolute', onOrientation, true);
-      }
+      if ('ondeviceorientationabsolute' in window) window.addEventListener('deviceorientationabsolute', onOrientation, true);
       window.addEventListener('deviceorientation', onOrientation, true);
     } catch (e) {}
   }
-
   function requestOrientationPermission() {
     return new Promise(function (resolve) {
       try {
@@ -167,7 +129,7 @@
     });
   }
 
-  // ---------------- input ----------------
+  // ---------- input ----------
   var drag = null;
   cv.addEventListener('pointerdown', function (ev) {
     if (mode !== 'play') return;
@@ -184,29 +146,30 @@
       drag.x = ev.clientX; drag.y = ev.clientY;
     }
   });
-  cv.addEventListener('pointerup', function (ev) {
+  cv.addEventListener('pointerup', function () {
     if (mode !== 'play') { drag = null; return; }
     if (drag && !drag.moved && performance.now() - drag.t < 600) fire();
     drag = null;
   });
   cv.addEventListener('pointercancel', function () { drag = null; });
 
-  // ---------------- projection ----------------
-  var cam = { f: [0, 0, 1], r: [1, 0, 0], u: [0, 1, 0] };
-  function basis() {
-    var cp = Math.cos(pitch), sp = Math.sin(pitch), cy = Math.cos(yaw), sy = Math.sin(yaw);
-    cam.f[0] = sy * cp; cam.f[1] = sp; cam.f[2] = cy * cp;
-    cam.r[0] = cy; cam.r[1] = 0; cam.r[2] = -sy;
-    // u = f x r
-    cam.u[0] = -sy * sp; cam.u[1] = cp; cam.u[2] = -cy * sp;
-    return cam;
+  // ---------- projection ----------
+  function basisOf(y, p) {
+    var cp = Math.cos(p), sp = Math.sin(p), cy = Math.cos(y), sy = Math.sin(y);
+    return {
+      f: [sy * cp, sp, cy * cp],
+      r: [cy, 0, -sy],
+      u: [-sy * sp, cp, -cy * sp]
+    };
   }
-  function project(x, y, z) {
+  var cam = basisOf(0, 0);
+  function project(x, y, z, b) {
+    b = b || cam;
     var dx = x, dy = y - EYE, dz = z;
-    var cz = dx * cam.f[0] + dy * cam.f[1] + dz * cam.f[2];
+    var cz = dx * b.f[0] + dy * b.f[1] + dz * b.f[2];
     if (cz < 0.25) return null;
-    var cx = dx * cam.r[0] + dy * cam.r[1] + dz * cam.r[2];
-    var cy = dx * cam.u[0] + dy * cam.u[1] + dz * cam.u[2];
+    var cx = dx * b.r[0] + dy * b.r[1] + dz * b.r[2];
+    var cy = dx * b.u[0] + dy * b.u[1] + dz * b.u[2];
     return { x: W / 2 + focal * cx / cz, y: H / 2 - focal * cy / cz, z: cz, s: focal / cz };
   }
   function line3(ax, ay, az, bx, by, bz, color, w) {
@@ -216,60 +179,8 @@
     ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
   }
 
-  // ---------------- room (fallback background) ----------------
+  // ---------- drawn room (no camera) ----------
   var ROOM = { hx: 3.4, h: 2.7, zf: 9.5, zb: -4.5 };
-  function drawRoom() {
-    var g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, '#0a1622');
-    g.addColorStop(0.55, '#071019');
-    g.addColorStop(1, '#04080d');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, W, H);
-
-    var floor = 'rgba(63,230,255,0.20)';
-    var wall = 'rgba(63,230,255,0.11)';
-    var ceil = 'rgba(63,230,255,0.07)';
-
-    var z, x;
-    for (z = ROOM.zb; z <= ROOM.zf; z += 1) line3(-ROOM.hx, 0, z, ROOM.hx, 0, z, floor, 1);
-    for (x = -ROOM.hx; x <= ROOM.hx + 0.01; x += 1.7) line3(x, 0, ROOM.zb, x, 0, ROOM.zf, floor, 1);
-    // back wall
-    line3(-ROOM.hx, 0, ROOM.zb, ROOM.hx, 0, ROOM.zb, wall, 1.5);
-    line3(-ROOM.hx, ROOM.h, ROOM.zb, ROOM.hx, ROOM.h, ROOM.zb, wall, 1.5);
-    line3(-ROOM.hx, 0, ROOM.zb, -ROOM.hx, ROOM.h, ROOM.zb, wall, 1.5);
-    line3(ROOM.hx, 0, ROOM.zb, ROOM.hx, ROOM.h, ROOM.zb, wall, 1.5);
-    // window on back wall
-    var wx = 1.5, wy0 = 1.05, wy1 = 2.15;
-    line3(-wx, wy0, ROOM.zb, wx, wy0, ROOM.zb, 'rgba(150,255,220,0.45)', 2);
-    line3(-wx, wy1, ROOM.zb, wx, wy1, ROOM.zb, 'rgba(150,255,220,0.45)', 2);
-    line3(-wx, wy0, ROOM.zb, -wx, wy1, ROOM.zb, 'rgba(150,255,220,0.45)', 2);
-    line3(wx, wy0, ROOM.zb, wx, wy1, ROOM.zb, 'rgba(150,255,220,0.45)', 2);
-    line3(0, wy0, ROOM.zb, 0, wy1, ROOM.zb, 'rgba(150,255,220,0.30)', 1.5);
-    // side walls
-    for (z = ROOM.zb; z <= ROOM.zf; z += 2.4) {
-      line3(-ROOM.hx, 0, z, -ROOM.hx, ROOM.h, z, wall, 1);
-      line3(ROOM.hx, 0, z, ROOM.hx, ROOM.h, z, wall, 1);
-      line3(-ROOM.hx, ROOM.h, z, ROOM.hx, ROOM.h, z, ceil, 1);
-    }
-    // door on right wall
-    line3(ROOM.hx, 0, 5.4, ROOM.hx, 2.05, 5.4, 'rgba(255,210,120,0.32)', 2);
-    line3(ROOM.hx, 0, 7.2, ROOM.hx, 2.05, 7.2, 'rgba(255,210,120,0.32)', 2);
-    line3(ROOM.hx, 2.05, 5.4, ROOM.hx, 2.05, 7.2, 'rgba(255,210,120,0.32)', 2);
-
-    // a table (wireframe box)
-    box(1.0, 0, 4.2, 2.4, 0.78, 5.6, 'rgba(120,200,255,0.30)');
-    // a low couch
-    box(-3.2, 0, 5.0, -1.4, 0.75, 6.8, 'rgba(120,200,255,0.22)');
-    // a shelf
-    box(-3.2, 1.2, -1.2, -2.4, 2.3, 0.6, 'rgba(120,200,255,0.18)');
-
-    // horizon glow
-    var gg = ctx.createRadialGradient(W / 2, H * 0.52, 10, W / 2, H * 0.52, H * 0.75);
-    gg.addColorStop(0, 'rgba(63,230,255,0.10)');
-    gg.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = gg;
-    ctx.fillRect(0, 0, W, H);
-  }
   function box(x0, y0, z0, x1, y1, z1, c) {
     line3(x0, y0, z0, x1, y0, z0, c, 1); line3(x1, y0, z0, x1, y0, z1, c, 1);
     line3(x1, y0, z1, x0, y0, z1, c, 1); line3(x0, y0, z1, x0, y0, z0, c, 1);
@@ -278,50 +189,76 @@
     line3(x0, y0, z0, x0, y1, z0, c, 1); line3(x1, y0, z0, x1, y1, z0, c, 1);
     line3(x1, y0, z1, x1, y1, z1, c, 1); line3(x0, y0, z1, x0, y1, z1, c, 1);
   }
-
-  // ---------------- drones ----------------
-  function spawnDrone() {
-    var big = Math.random() < 0.22;
-    var bearing = yaw + rand(-0.85, 0.85);
-    var dist = rand(5.5, big ? 8.5 : 11);
-    var d = {
-      x: Math.sin(bearing) * dist,
-      z: Math.cos(bearing) * dist,
-      y: rand(1.1, 2.5),
-      baseY: rand(1.1, 2.5),
-      r: dist,
-      vx: rand(-0.6, 0.6), vz: rand(-0.6, 0.6),
-      drift: rand(-0.55, 0.55) || 0.3,
-      ph: rand(0, 6.28),
-      spin: rand(0, 6.28),
-      hp: big ? 3 : 2,
-      maxhp: big ? 3 : 2,
-      big: big,
-      cool: rand(2.2, 4.5),
-      charge: 0,
-      hitT: 0,
-      dead: false
-    };
-    drones.push(d);
+  function drawRoom() {
+    var g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#0a1622'); g.addColorStop(0.55, '#071019'); g.addColorStop(1, '#04080d');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    var floor = 'rgba(63,230,255,0.20)', wall = 'rgba(63,230,255,0.11)', ceil = 'rgba(63,230,255,0.07)';
+    var z, x;
+    for (z = ROOM.zb; z <= ROOM.zf; z += 1) line3(-ROOM.hx, 0, z, ROOM.hx, 0, z, floor, 1);
+    for (x = -ROOM.hx; x <= ROOM.hx + 0.01; x += 1.7) line3(x, 0, ROOM.zb, x, 0, ROOM.zf, floor, 1);
+    line3(-ROOM.hx, 0, ROOM.zb, ROOM.hx, 0, ROOM.zb, wall, 1.5);
+    line3(-ROOM.hx, ROOM.h, ROOM.zb, ROOM.hx, ROOM.h, ROOM.zb, wall, 1.5);
+    line3(-ROOM.hx, 0, ROOM.zb, -ROOM.hx, ROOM.h, ROOM.zb, wall, 1.5);
+    line3(ROOM.hx, 0, ROOM.zb, ROOM.hx, ROOM.h, ROOM.zb, wall, 1.5);
+    var wx = 1.5, wy0 = 1.05, wy1 = 2.15;
+    line3(-wx, wy0, ROOM.zb, wx, wy0, ROOM.zb, 'rgba(150,255,220,0.45)', 2);
+    line3(-wx, wy1, ROOM.zb, wx, wy1, ROOM.zb, 'rgba(150,255,220,0.45)', 2);
+    line3(-wx, wy0, ROOM.zb, -wx, wy1, ROOM.zb, 'rgba(150,255,220,0.45)', 2);
+    line3(wx, wy0, ROOM.zb, wx, wy1, ROOM.zb, 'rgba(150,255,220,0.45)', 2);
+    line3(0, wy0, ROOM.zb, 0, wy1, ROOM.zb, 'rgba(150,255,220,0.30)', 1.5);
+    for (z = ROOM.zb; z <= ROOM.zf; z += 2.4) {
+      line3(-ROOM.hx, 0, z, -ROOM.hx, ROOM.h, z, wall, 1);
+      line3(ROOM.hx, 0, z, ROOM.hx, ROOM.h, z, wall, 1);
+      line3(-ROOM.hx, ROOM.h, z, ROOM.hx, ROOM.h, z, ceil, 1);
+    }
+    line3(ROOM.hx, 0, 5.4, ROOM.hx, 2.05, 5.4, 'rgba(255,210,120,0.32)', 2);
+    line3(ROOM.hx, 0, 7.2, ROOM.hx, 2.05, 7.2, 'rgba(255,210,120,0.32)', 2);
+    line3(ROOM.hx, 2.05, 5.4, ROOM.hx, 2.05, 7.2, 'rgba(255,210,120,0.32)', 2);
+    box(1.0, 0, 4.2, 2.4, 0.78, 5.6, 'rgba(120,200,255,0.30)');
+    box(-3.2, 0, 5.0, -1.4, 0.75, 6.8, 'rgba(120,200,255,0.22)');
+    box(-3.2, 1.2, -1.2, -2.4, 2.3, 0.6, 'rgba(120,200,255,0.18)');
+    var gg = ctx.createRadialGradient(W / 2, H * 0.52, 10, W / 2, H * 0.52, H * 0.75);
+    gg.addColorStop(0, 'rgba(63,230,255,0.10)'); gg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gg; ctx.fillRect(0, 0, W, H);
   }
 
+  // ---------- drones ----------
+  function spawnDrone(bearing, dist) {
+    var big = Math.random() < 0.22;
+    var b = (bearing === undefined) ? yaw + rand(-0.6, 0.6) : bearing;
+    var dd = dist || rand(5.5, big ? 8.5 : 11);
+    var d = {
+      id: droneSeq++,
+      x: Math.sin(b) * dd, z: Math.cos(b) * dd,
+      y: rand(1.1, 2.5), baseY: rand(1.1, 2.5), r: dd,
+      vx: rand(-0.6, 0.6), vz: rand(-0.6, 0.6), drift: rand(-0.55, 0.55) || 0.3,
+      ph: rand(0, 6.28), spin: rand(0, 6.28),
+      hp: big ? 3 : 2, maxhp: big ? 3 : 2, big: big,
+      cool: rand(2.2, 4.5), charge: 0, hitT: 0, dead: false,
+      tx: 0, ty: 0, tz: 0
+    };
+    drones.push(d);
+    return d;
+  }
+  function droneById(id) {
+    for (var i = 0; i < drones.length; i++) if (drones[i].id === id) return drones[i];
+    return null;
+  }
   function updateDrones(dt) {
     for (var i = drones.length - 1; i >= 0; i--) {
       var d = drones[i];
       d.ph += dt;
       d.spin += dt * (d.big ? 9 : 15);
       if (d.hitT > 0) d.hitT -= dt;
-
       var dist = Math.sqrt(d.x * d.x + d.z * d.z) || 0.001;
       var pull = (d.r - dist) * 1.1;
       d.x += (d.x / dist) * pull * dt;
       d.z += (d.z / dist) * pull * dt;
-      // tangential drift
       var tx = -d.z / dist, tz = d.x / dist;
       d.x += tx * d.drift * dt;
       d.z += tz * d.drift * dt;
-      d.x += d.vx * dt;
-      d.z += d.vz * dt;
+      d.x += d.vx * dt; d.z += d.vz * dt;
       d.vx *= 0.985; d.vz *= 0.985;
       if (Math.random() < dt * 0.6) { d.vx += rand(-2, 2); d.vz += rand(-2, 2); }
       d.y = d.baseY + Math.sin(d.ph * 1.5) * 0.16;
@@ -329,11 +266,11 @@
       if (d.charge > 0) {
         d.charge -= dt;
         if (d.charge <= 0) {
-          // fire bolt at the player
-          var ex = 0 - d.x, ey = EYE - d.y, ez = 0 - d.z;
-          var len = Math.sqrt(ex * ex + ey * ey + ez * ez) || 1;
-          var sp = 8.5;
-          bolts.push({ x: d.x, y: d.y, z: d.z, vx: ex / len * sp, vy: ey / len * sp, vz: ez / len * sp, t: 0 });
+          var ex = -d.x, ey = EYE - d.y, ez = -d.z;
+          var len = Math.sqrt(ex * ex + ey * ey + ez * ez) || 1, sp = 8.5;
+          var target = 0;
+          if (net.players.length > 1) target = Math.floor(Math.random() * net.players.length);
+          bolts.push({ x: d.x, y: d.y, z: d.z, vx: ex / len * sp, vy: ey / len * sp, vz: ez / len * sp, t: 0, target: target });
           d.cool = rand(3.0, 5.0);
         }
       } else {
@@ -342,7 +279,6 @@
       }
     }
   }
-
   function updateBolts(dt) {
     for (var i = bolts.length - 1; i >= 0; i--) {
       var b = bolts[i];
@@ -351,25 +287,27 @@
       var dx = b.x, dy = b.y - EYE, dz = b.z;
       var dd = Math.sqrt(dx * dx + dy * dy + dz * dz);
       if (dd < 0.75 || b.t > 4) {
-        if (dd < 0.9) {
-          health -= 9;
-          dmgFlash = 0.45;
-          sndHurt();
-          buzz(40);
-          if (health <= 0) { health = 0; endRound(); }
-        }
+        if (dd < 0.9) damagePlayer(b.target || 0, 9);
         bolts.splice(i, 1);
       }
     }
   }
-
+  function damagePlayer(idx, amount) {
+    if (idx === 0) {
+      health = Math.max(0, health - amount);
+      if (net.players[0]) net.players[0].hp = health;
+      dmgFlash = 0.45; sndHurt(); buzz(40);
+      if (health <= 0 && net.role !== 'guest') checkAllDown();
+    } else if (net.players[idx]) {
+      net.players[idx].hp = Math.max(0, net.players[idx].hp - amount);
+    }
+  }
   function addSparks(d, n) {
     for (var i = 0; i < (n || 10); i++) {
       parts.push({
         x: d.x, y: d.y, z: d.z,
         vx: rand(-2.2, 2.2), vy: rand(-1.4, 2.6), vz: rand(-2.2, 2.2),
-        life: rand(0.25, 0.6), t: 0,
-        c: Math.random() < 0.5 ? '#ffe27a' : '#ff8a5c'
+        life: rand(0.25, 0.6), t: 0, c: Math.random() < 0.5 ? '#ffe27a' : '#ff8a5c'
       });
     }
   }
@@ -389,61 +327,115 @@
     }
   }
 
-  // ---------------- firing ----------------
+  // ---------- aiming / hitting ----------
+  function aimTest(y, p, wide) {
+    var b = basisOf(y, p), best = null, bestZ = 1e9;
+    for (var i = 0; i < drones.length; i++) {
+      var d = drones[i];
+      var dx = d.x, dy = d.y - EYE, dz = d.z;
+      var len = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+      var dot = (dx / len) * b.f[0] + (dy / len) * b.f[1] + (dz / len) * b.f[2];
+      if (dot <= 0.2) continue;
+      var ang = Math.acos(clamp(dot, -1, 1));
+      var rad = Math.atan((d.big ? 0.62 : 0.5) / len) * (wide ? 1.25 : 1.0);
+      if (ang < rad && len < bestZ) { bestZ = len; best = d; }
+    }
+    if (!best) return null;
+    var pr = project(best.x, best.y, best.z);
+    return { d: best, px: pr ? pr.x : W / 2, py: pr ? pr.y : H / 2 };
+  }
+  function applyHit(d, pl) {
+    d.hp--;
+    d.hitT = 0.16;
+    addSparks(d, d.hp <= 0 ? 22 : 8);
+    var killed = d.hp <= 0;
+    var pts = killed ? (d.big ? 250 : 100) : 25;
+    if (!pl || pl.local) {
+      score += pts;
+      if (killed) kills++;
+      if (killed) { sndPop(); buzz(18); } else { sndLaser(true); buzz(10); }
+    } else {
+      pl.score = (pl.score || 0) + pts;
+    }
+    if (killed) {
+      d.dead = true;
+      var idx = drones.indexOf(d);
+      if (idx >= 0) drones.splice(idx, 1);
+    }
+    if (net.role === 'host') broadcastHit(d, killed);
+    return killed;
+  }
+
+  function muzzlePos() {
+    var a = Math.atan2(H / 2 - H * 0.72, W / 2 - W * 0.72);
+    return { x: W * 0.72, y: H * 0.72, a: a };
+  }
   function fire() {
     if (mode !== 'play') return;
     var now = performance.now();
     if (now - lastShot < 105) return;
     lastShot = now;
     shots++;
-
     var m = muzzlePos();
-    var target = null, bestZ = 1e9;
-    for (var i = 0; i < drones.length; i++) {
-      var d = drones[i];
-      var p = project(d.x, d.y, d.z);
-      if (!p) continue;
-      var rad = Math.max(18, p.s * (d.big ? 0.62 : 0.5));
-      var dist = Math.hypot(p.x - W / 2, p.y - H / 2);
-      if (dist < rad && p.z < bestZ) { bestZ = p.z; target = { d: d, p: p }; }
+    recoil = 1; muzzleT = 0.07;
+    if (net.role === 'guest') {
+      tracers.push({ x1: m.x, y1: m.y, x2: W / 2, y2: H / 2, t: 0.1, hit: false });
+      sndLaser(false);
+      sendNet({ t: 'f' });
+      return;
     }
-
-    if (target) {
+    var hit = aimTest(yaw, pitch);
+    if (hit) {
       hitShots++;
-      var d2 = target.d;
-      d2.hp--;
-      d2.hitT = 0.16;
-      addSparks(d2, d2.hp <= 0 ? 22 : 8);
-      tracers.push({ x1: m.x, y1: m.y, x2: target.p.x, y2: target.p.y, t: 0.12, hit: true });
+      applyHit(hit.d, { local: true });
+      tracers.push({ x1: m.x, y1: m.y, x2: hit.px, y2: hit.py, t: 0.12, hit: true });
       hitFlash = 0.12;
-      if (d2.hp <= 0) {
-        d2.dead = true;
-        kills++;
-        score += d2.big ? 250 : 100;
-        sndPop();
-        buzz(18);
-        var idx = drones.indexOf(d2);
-        if (idx >= 0) drones.splice(idx, 1);
-      } else {
-        score += 25;
-        sndLaser(true);
-        buzz(10);
-      }
     } else {
       tracers.push({ x1: m.x, y1: m.y, x2: W / 2, y2: H / 2, t: 0.1, hit: false });
       sndLaser(false);
     }
-    recoil = 1;
-    muzzleT = 0.07;
   }
 
-  function muzzlePos() {
-    var a = Math.atan2(H / 2 - H * 0.72, W / 2 - W * 0.72);
-    var dist = Math.hypot(W * 0.5 - W * 0.72, H * 0.5 - H * 0.72);
-    return { x: W * 0.72 + Math.cos(a) * dist * 0.02, y: H * 0.72 + Math.sin(a) * dist * 0.02, a: a };
+  // ---------- rendering ----------
+  function drawDrone(d, p) {
+    var R = clamp(p.s * 0.42, 7, 190);
+    var charging = d.charge > 0;
+    var main = charging ? '#ff5a72' : (d.big ? '#ffc45c' : '#63f0ff');
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.lineWidth = Math.max(1, R * 0.07);
+    ctx.strokeStyle = main;
+    ctx.globalAlpha = 0.5;
+    for (var i = 0; i < 4; i++) {
+      var a = d.spin + i * Math.PI / 2 + Math.PI / 4;
+      var ax = Math.cos(a) * R * 0.92, ay = Math.sin(a) * R * 0.40;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(ax, ay); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(ax, ay, R * 0.42, R * 0.13, a, 0, 6.283); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, R * 0.62, R * 0.46, 0, 0, 6.283);
+    ctx.fillStyle = d.hitT > 0 ? '#ffffff' : 'rgba(14,22,32,0.92)';
+    ctx.fill();
+    ctx.lineWidth = Math.max(1.2, R * 0.09);
+    ctx.strokeStyle = main;
+    ctx.stroke();
+    var eyeR = Math.max(2.5, R * 0.2);
+    var gg = ctx.createRadialGradient(0, 0, 0, 0, 0, eyeR * 2.4);
+    gg.addColorStop(0, charging ? 'rgba(255,90,114,0.95)' : 'rgba(255,70,90,0.9)');
+    gg.addColorStop(1, 'rgba(255,70,90,0)');
+    ctx.fillStyle = gg;
+    ctx.beginPath(); ctx.arc(0, 0, eyeR * 2.4, 0, 6.283); ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(0, 0, eyeR * 0.55, 0, 6.283); ctx.fill();
+    if (d.maxhp > 2 && R > 14) {
+      for (var h = 0; h < d.hp; h++) {
+        ctx.fillStyle = 'rgba(255,226,122,0.9)';
+        ctx.fillRect(-R * 0.2 + h * R * 0.2, R * 0.62, R * 0.12, R * 0.08);
+      }
+    }
+    ctx.restore();
   }
-
-  // ---------------- rendering ----------------
   function drawDrones() {
     var list = [];
     for (var i = 0; i < drones.length; i++) {
@@ -453,57 +445,6 @@
     list.sort(function (a, b) { return b.p.z - a.p.z; });
     for (var k = 0; k < list.length; k++) drawDrone(list[k].d, list[k].p);
   }
-
-  function drawDrone(d, p) {
-    var R = clamp(p.s * 0.42, 7, 190);
-    var charging = d.charge > 0;
-    var main = charging ? '#ff5a72' : (d.big ? '#ffc45c' : '#63f0ff');
-
-    ctx.save();
-    ctx.translate(p.x, p.y);
-
-    // rotors
-    ctx.lineWidth = Math.max(1, R * 0.07);
-    ctx.strokeStyle = main;
-    ctx.globalAlpha = 0.5;
-    for (var i = 0; i < 4; i++) {
-      var a = d.spin + i * Math.PI / 2 + Math.PI / 4;
-      var ax = Math.cos(a) * R * 0.92;
-      var ay = Math.sin(a) * R * 0.40;
-      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(ax, ay); ctx.stroke();
-      ctx.beginPath(); ctx.ellipse(ax, ay, R * 0.42, R * 0.13, a, 0, 6.283); ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
-
-    // body
-    ctx.beginPath();
-    ctx.ellipse(0, 0, R * 0.62, R * 0.46, 0, 0, 6.283);
-    ctx.fillStyle = d.hitT > 0 ? '#ffffff' : 'rgba(14,22,32,0.92)';
-    ctx.fill();
-    ctx.lineWidth = Math.max(1.2, R * 0.09);
-    ctx.strokeStyle = main;
-    ctx.stroke();
-
-    // eye
-    var eyeR = Math.max(2.5, R * 0.2);
-    var gg = ctx.createRadialGradient(0, 0, 0, 0, 0, eyeR * 2.4);
-    gg.addColorStop(0, charging ? 'rgba(255,90,114,0.95)' : 'rgba(255,70,90,0.9)');
-    gg.addColorStop(1, 'rgba(255,70,90,0)');
-    ctx.fillStyle = gg;
-    ctx.beginPath(); ctx.arc(0, 0, eyeR * 2.4, 0, 6.283); ctx.fill();
-    ctx.fillStyle = '#fff';
-    ctx.beginPath(); ctx.arc(0, 0, eyeR * 0.55, 0, 6.283); ctx.fill();
-
-    // hp pips
-    if (d.maxhp > 2 && R > 14) {
-      for (var h = 0; h < d.hp; h++) {
-        ctx.fillStyle = 'rgba(255,226,122,0.9)';
-        ctx.fillRect(-R * 0.2 + h * R * 0.2, R * 0.62, R * 0.12, R * 0.08);
-      }
-    }
-    ctx.restore();
-  }
-
   function drawBolts() {
     for (var i = 0; i < bolts.length; i++) {
       var b = bolts[i];
@@ -518,7 +459,6 @@
       ctx.beginPath(); ctx.arc(p.x, p.y, R * 3, 0, 6.283); ctx.fill();
     }
   }
-
   function drawParts() {
     for (var i = 0; i < parts.length; i++) {
       var p = parts[i];
@@ -532,59 +472,39 @@
     }
     ctx.globalAlpha = 1;
   }
-
   function drawGun() {
-    var m = muzzlePos();
-    var a = m.a;
-    var k = Math.min(W, H) / 400;
-    var back = recoil * 16 * k;
-
+    var m = muzzlePos(), a = m.a, k = Math.min(W, H) / 470, back = recoil * 16 * k;
     ctx.save();
     ctx.translate(m.x + Math.cos(a) * back, m.y + Math.sin(a) * back);
     ctx.rotate(a + Math.PI);
     ctx.scale(k, k);
-
-    // grip
     ctx.beginPath();
     ctx.moveTo(28, 8); ctx.lineTo(74, 8); ctx.lineTo(86, 96); ctx.lineTo(46, 96);
     ctx.closePath();
     ctx.fillStyle = '#151c27';
     ctx.fill();
     ctx.strokeStyle = 'rgba(120,190,220,0.35)'; ctx.lineWidth = 2; ctx.stroke();
-
-    // body / slide
     ctx.beginPath();
     ctx.moveTo(-8, -20); ctx.lineTo(96, -22); ctx.lineTo(104, 12); ctx.lineTo(-8, 14);
     ctx.closePath();
     var g = ctx.createLinearGradient(0, -22, 0, 14);
-    g.addColorStop(0, '#2b3949');
-    g.addColorStop(0.5, '#1a232f');
-    g.addColorStop(1, '#0d131b');
+    g.addColorStop(0, '#2b3949'); g.addColorStop(0.5, '#1a232f'); g.addColorStop(1, '#0d131b');
     ctx.fillStyle = g;
     ctx.fill();
     ctx.strokeStyle = 'rgba(150,220,245,0.4)'; ctx.lineWidth = 2; ctx.stroke();
-
-    // neon strip
     ctx.fillStyle = 'rgba(63,230,255,0.85)';
     ctx.fillRect(10, -6, 84, 3);
     ctx.fillStyle = 'rgba(63,230,255,0.25)';
     ctx.fillRect(10, -12, 84, 2);
-
-    // trigger guard
     ctx.beginPath();
     ctx.arc(46, 16, 15, 0, Math.PI * 0.95);
     ctx.strokeStyle = 'rgba(150,200,225,0.45)'; ctx.lineWidth = 3; ctx.stroke();
-
-    // muzzle
     ctx.beginPath();
     ctx.ellipse(-8, -3, 7, 12, 0, 0, 6.283);
     ctx.fillStyle = '#05090e';
     ctx.fill();
     ctx.strokeStyle = 'rgba(63,230,255,0.7)'; ctx.lineWidth = 2; ctx.stroke();
-
     ctx.restore();
-
-    // muzzle flash
     if (muzzleT > 0) {
       var f = muzzleT / 0.07;
       ctx.save();
@@ -598,16 +518,13 @@
       ctx.restore();
     }
   }
-
   function drawBeamAndTracers() {
     var m = muzzlePos();
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    // aiming beam
     ctx.strokeStyle = 'rgba(255,60,80,0.16)';
     ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(m.x, m.y); ctx.lineTo(W / 2, H / 2); ctx.stroke();
-
     for (var i = 0; i < tracers.length; i++) {
       var t = tracers[i];
       var a = clamp(t.t / 0.12, 0, 1);
@@ -617,15 +534,12 @@
     }
     ctx.restore();
   }
-
   function drawCrosshair() {
-    var cx = W / 2, cy = H / 2;
-    var locked = !!lock;
+    var cx = W / 2, cy = H / 2, locked = !!lock;
     var col = locked ? 'rgba(255,70,90,0.95)' : 'rgba(63,230,255,0.75)';
     var r = locked ? 15 : 20;
     ctx.save();
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = col; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, 6.283); ctx.stroke();
     ctx.beginPath();
     ctx.moveTo(cx - r - 9, cy); ctx.lineTo(cx - r + 2, cy);
@@ -637,16 +551,12 @@
     ctx.beginPath(); ctx.arc(cx, cy, locked ? 3.2 : 2, 0, 6.283); ctx.fill();
     ctx.restore();
   }
-
   function drawOffscreenHints() {
-    var halfH = Math.atan((W / 2) / focal);
     for (var i = 0; i < drones.length; i++) {
       var d = drones[i];
       var p = project(d.x, d.y, d.z);
-      var off = !p || p.x < 8 || p.x > W - 8 || p.y < 8 || p.y > H - 8;
-      if (!off) continue;
-      var bearing = Math.atan2(d.x, d.z);
-      var dy = norm(bearing - yaw);
+      if (p && p.x > 8 && p.x < W - 8 && p.y > 8 && p.y < H - 8) continue;
+      var dy = norm(Math.atan2(d.x, d.z) - yaw);
       var side = dy > 0 ? 1 : -1;
       var ex = side > 0 ? W - 22 : 22;
       var ey = clamp(H / 2 - (d.y - EYE) * 40, H * 0.22, H * 0.78);
@@ -660,7 +570,6 @@
       ctx.restore();
     }
   }
-
   function drawOverlays() {
     if (dmgFlash > 0) {
       var a = clamp(dmgFlash / 0.45, 0, 1);
@@ -676,7 +585,7 @@
     }
   }
 
-  // ---------------- HUD ----------------
+  // ---------- HUD ----------
   var hudCache = { score: -1, time: '', hp: -1 };
   function syncHud() {
     if (score !== hudCache.score) { $('scoreV').textContent = String(score); hudCache.score = score; }
@@ -690,8 +599,464 @@
       hudCache.hp = hp;
     }
   }
+  function resetRoundLocal() {
+    score = 0; kills = 0; shots = 0; hitShots = 0;
+    health = 100; timeLeft = 90; elapsed = 0;
+    drones = []; bolts = []; parts = []; tracers = [];
+    spawnTimer = 0.4; lastShot = 0; recoil = 0; muzzleT = 0; hitFlash = 0; dmgFlash = 0;
+    hudCache.score = -1; hudCache.time = ''; hudCache.hp = -1;
+    syncHud();
+  }
+  function spawnPos(i) {
+    if (i === 0) return { x: 0, z: 0 };
+    var a = -0.7 + (i - 1) * 0.7;
+    var r = 4.2;
+    return { x: Math.sin(a) * r, z: Math.cos(a) * r };
+  }
 
-  // ---------------- loop ----------------
+  // ---------- networking ----------
+  var PEER_PREFIX = 'lw-ar-v1-';
+  var CODE_ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  var peerAvailable = (typeof Peer !== 'undefined');
+  net.lastPose = 0;
+
+  function makeCode() {
+    var s = '';
+    for (var i = 0; i < 4; i++) s += CODE_ALPHA.charAt(Math.floor(Math.random() * CODE_ALPHA.length));
+    return s;
+  }
+  function broadcast(msg) {
+    for (var i = 0; i < net.conns.length; i++) {
+      var c = net.conns[i];
+      if (c && c.open) { try { c.send(msg); } catch (e) {} }
+    }
+  }
+  function sendNet(msg) {
+    if (net.conn && net.conn.open) { try { net.conn.send(msg); } catch (e) {} }
+  }
+  function broadcastHit(d, killed) {
+    broadcast({ t: 'h', id: d.id, x: r1(d.x), y: r1(d.y), z: r1(d.z), killed: killed ? 1 : 0 });
+  }
+  function broadcastPlayers() {
+    broadcast({ t: 'pl', p: net.players.map(function (p) { return [p.score || 0, Math.round(p.hp)]; }) });
+  }
+  function broadcastState() {
+    if (!net.conns.length) return;
+    var d = [], i;
+    for (i = 0; i < drones.length; i++) {
+      var x = drones[i];
+      d.push([x.id, r1(x.x), r1(x.y), r1(x.z), x.hp, x.big ? 1 : 0]);
+    }
+    var p = [];
+    for (i = 0; i < net.players.length; i++) p.push([net.players[i].score || 0, Math.round(net.players[i].hp)]);
+    broadcast({ t: 's', tl: r1(timeLeft), d: d, p: p });
+  }
+
+  function multiMsg(s) { $('multiMsg').textContent = s || ''; }
+  function lobbyMsg(s) { $('lobbyMsg').textContent = s || ''; }
+
+  function netFail(err) {
+    var type = err && err.type;
+    var msg;
+    if (type === 'peer-unavailable') msg = 'مفيش أوضة بالكود ده. اتأكد من الكود وجرّب تاني.';
+    else if (type === 'network' || type === 'server-error' || type === 'socket-error') msg = 'سيرفر الأوض مش راضي دلوقتي. جرّب تاني بعد شوية.';
+    else if (type === 'unavailable-id') msg = 'الكود ده محجوز. جرّب تعمل أوضة تاني.';
+    else if (type === 'browser-incompatible') msg = 'المتصفح ده مش بيدعم الاتصال المباشر.';
+    else msg = 'مش قادرين نوصل. اتأكد إن النت شغال وجرّب تاني.';
+    multiMsg(msg);
+    lobbyMsg(msg);
+    if (mode === 'lobby' && net.role === 'host') return;
+  }
+
+  function showLobby() {
+    $('start').classList.add('hide');
+    $('multi').classList.add('hide');
+    $('result').classList.add('hide');
+    $('lobby').classList.remove('hide');
+    mode = 'lobby';
+    $('codeBig').textContent = net.code;
+    $('btnHostStart').style.display = (net.role === 'host') ? 'inline-block' : 'none';
+    lobbyMsg(net.role === 'host' ? 'ابعت الكود لأصحابك واستنى حد يدخل.' : 'مستنيين صاحب الأوضة يبدأ.');
+    updateLobby();
+  }
+  function updateLobby() {
+    var box = $('playerList');
+    box.innerHTML = '';
+    for (var i = 0; i < net.players.length; i++) {
+      var p = net.players[i];
+      var row = document.createElement('div');
+      row.className = 'row' + (i === net.myId ? ' me' : '');
+      row.textContent = (p.name || ('لاعب ' + (i + 1))) + (i === net.myId ? ' (أنت)' : '') + (p.gone ? ' - خرج' : '');
+      box.appendChild(row);
+    }
+  }
+
+  function createRoom() {
+    if (!peerAvailable) { multiMsg('الملف الناقص محمّل غلط، اعمل ريفريش للصفحة.'); return; }
+    net.role = 'host';
+    net.code = makeCode();
+    net.myId = 0;
+    net.players = [{ id: 0, name: 'لاعب 1', score: 0, hp: 100, yaw: 0, pitch: 0 }];
+    multiMsg('بنجهّز الأوضة...');
+    openPeer(PEER_PREFIX + net.code, 0);
+  }
+
+  function openPeer(id, attempt) {
+    try { if (net.peer) net.peer.destroy(); } catch (e) {}
+    var p;
+    try { p = new Peer(id, { debug: 0 }); } catch (e) { netFail({ type: 'browser-incompatible' }); return; }
+    net.peer = p;
+    p.on('open', function () { showLobby(); });
+    p.on('connection', function (c) { hostAccept(c); });
+    p.on('disconnected', function () { try { p.reconnect(); } catch (e) {} });
+    p.on('error', function (err) {
+      var type = err && err.type;
+      if (type === 'unavailable-id' && net.role === 'host' && attempt < 3) {
+        net.code = makeCode();
+        openPeer(PEER_PREFIX + net.code, attempt + 1);
+        return;
+      }
+      netFail(err);
+    });
+  }
+
+  function joinRoom(raw) {
+    if (!peerAvailable) { multiMsg('الملف الناقص محمّل غلط، اعمل ريفريش للصفحة.'); return; }
+    var code = String(raw || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
+    if (code.length !== 4) { multiMsg('الكود لازم يكون 4 حروف.'); return; }
+    net.role = 'guest';
+    net.code = code;
+    net.myId = 0;
+    net.players = [{ id: 0, name: 'لاعب 1', score: 0, hp: 100 }];
+    multiMsg('بندخل الأوضة...');
+    var p;
+    try { p = new Peer(null, { debug: 0 }); } catch (e) { netFail({ type: 'browser-incompatible' }); return; }
+    net.peer = p;
+    p.on('open', function () {
+      var c = p.connect(PEER_PREFIX + code, { reliable: true });
+      net.conn = c;
+      c.on('open', function () {
+        clearTimeout(net.joinTimer);
+        multiMsg('');
+        sendNet({ t: 'hello' });
+        showLobby();
+        lobbyMsg('داخلين الأوضة، استنى صاحب الأوضة يبدأ.');
+      });
+      c.on('data', handleGuestData);
+      c.on('close', guestLost);
+      c.on('error', guestLost);
+      net.joinTimer = setTimeout(function () {
+        if (!(net.conn && net.conn.open)) {
+          multiMsg('مش قادرين نوصّل بالأوضة دي. لو الأوضة موجودة، الشبكة ممكن تكون مقفولة - جرّب واي فاي أو خلي صاحبك يعمل الأوضة.');
+        }
+      }, 12000);
+    });
+    p.on('error', function (err) { netFail(err); });
+  }
+
+  function hostAccept(c) {
+    c.on('open', function () {
+      var idx = net.players.length;
+      c._pid = idx;
+      net.players.push({ id: idx, name: 'لاعب ' + (idx + 1), score: 0, hp: 100, yaw: 0, pitch: 0 });
+      net.conns.push(c);
+      try { c.send({ t: 'welcome', i: idx, code: net.code }); } catch (e) {}
+      if (mode === 'play') { try { c.send({ t: 'go' }); } catch (e) {} }
+      sndJoin();
+      updateLobby();
+      broadcastPlayers();
+    });
+    c.on('data', function (d) { handleHostData(d, c); });
+    c.on('close', function () { dropConn(c); });
+    c.on('error', function () { dropConn(c); });
+  }
+  function dropConn(c) {
+    var i = net.conns.indexOf(c);
+    if (i >= 0) net.conns.splice(i, 1);
+    if (c._pid !== undefined && net.players[c._pid]) net.players[c._pid].gone = true;
+    updateLobby();
+    if (mode === 'play') toast('لاعب خرج من الأوضة.', 3000);
+  }
+  function handleHostData(d, c) {
+    if (!d || !d.t) return;
+    var pl = (c._pid !== undefined) ? net.players[c._pid] : null;
+    if (d.t === 'p') { if (pl) { pl.yaw = d.y; pl.pitch = d.p; } return; }
+    if (d.t === 'f') { if (pl && mode === 'play') hostShootFor(pl); return; }
+  }
+  function hostShootFor(pl) {
+    var hit = aimTest(pl.yaw, pl.pitch, true);
+    if (hit) applyHit(hit.d, pl);
+    else broadcast({ t: 'm' });
+  }
+
+  function handleGuestData(d) {
+    if (!d || !d.t) return;
+    if (d.t === 'welcome') { net.myId = d.i || 0; if (d.code) net.code = d.code; updateLobby(); return; }
+    if (d.t === 'pl') { applyPlayers(d.p); return; }
+    if (d.t === 'go') { guestStart(); return; }
+    if (d.t === 's') { applyState(d); return; }
+    if (d.t === 'h') { onRemoteHit(d); return; }
+    if (d.t === 'e') { guestEnd(d); return; }
+  }
+  function applyPlayers(arr) {
+    if (!arr) return;
+    for (var k = 0; k < arr.length; k++) {
+      if (!net.players[k]) net.players[k] = { id: k, name: 'لاعب ' + (k + 1), score: 0, hp: 100 };
+      net.players[k].score = arr[k][0];
+      net.players[k].hp = arr[k][1];
+    }
+    updateLobby();
+  }
+  function applyState(m) {
+    if (mode !== 'play') return;
+    timeLeft = m.tl;
+    var seen = {}, i;
+    for (i = 0; i < m.d.length; i++) {
+      var a = m.d[i], id = a[0];
+      seen[id] = 1;
+      var d = droneById(id);
+      if (!d) {
+        d = {
+          id: id, x: a[1], y: a[2], z: a[3], tx: a[1], ty: a[2], tz: a[3],
+          hp: a[4], maxhp: a[4], big: !!a[5], hitT: 0, spin: Math.random() * 6,
+          ph: Math.random() * 6, charge: 0, r: 0, cool: 99, drift: 0, vx: 0, vz: 0, baseY: a[2]
+        };
+        drones.push(d);
+      }
+      d.tx = a[1]; d.ty = a[2]; d.tz = a[3]; d.hp = a[4]; d.big = !!a[5];
+    }
+    for (i = drones.length - 1; i >= 0; i--) if (!seen[drones[i].id]) drones.splice(i, 1);
+    if (m.p) {
+      for (i = 0; i < m.p.length; i++) {
+        if (!net.players[i]) net.players[i] = { id: i, name: 'لاعب ' + (i + 1), score: 0, hp: 100 };
+        net.players[i].score = m.p[i][0];
+        net.players[i].hp = m.p[i][1];
+      }
+      var me = net.players[net.myId];
+      if (me) { score = me.score || 0; health = (me.hp === undefined ? health : me.hp); }
+    }
+  }
+  function syncGuestDrones(dt) {
+    var f = Math.min(1, dt * 9);
+    for (var i = 0; i < drones.length; i++) {
+      var d = drones[i];
+      d.x += (d.tx - d.x) * f;
+      d.y += (d.ty - d.y) * f;
+      d.z += (d.tz - d.z) * f;
+      d.spin += dt * (d.big ? 9 : 15);
+      d.charge = 0;
+      if (d.hitT > 0) d.hitT -= dt;
+    }
+  }
+  function onRemoteHit(d) {
+    var dr = droneById(d.id);
+    if (!dr) return;
+    addSparks(dr, d.killed ? 20 : 6);
+    dr.hitT = 0.16;
+    if (d.killed) { var i = drones.indexOf(dr); if (i >= 0) drones.splice(i, 1); }
+    if (d.killed) sndPop(); else sndLaser(true);
+  }
+
+  // ---------- players on screen ----------
+  function drawPlayers() {
+    if (net.role === 'solo' || net.players.length < 2) return;
+    for (var i = 0; i < net.players.length; i++) {
+      if (i === net.myId) continue;
+      var pl = net.players[i];
+      var sp = spawnPos(i);
+      var p = project(sp.x, EYE + 0.15, sp.z);
+      if (!p || p.x < 12 || p.x > W - 12 || p.y < 12 || p.y > H - 12) {
+        var dy = norm(Math.atan2(sp.x, sp.z) - yaw);
+        var side = dy > 0 ? 1 : -1;
+        var ex = side > 0 ? W - 16 : 16;
+        var ey = clamp(H / 2 - 34, H * 0.3, H * 0.7);
+        ctx.save();
+        ctx.globalAlpha = 0.5;
+        ctx.fillStyle = '#ffe27a';
+        ctx.beginPath();
+        if (side > 0) { ctx.moveTo(ex + 8, ey); ctx.lineTo(ex - 6, ey - 7); ctx.lineTo(ex - 6, ey + 7); }
+        else { ctx.moveTo(ex - 8, ey); ctx.lineTo(ex + 6, ey - 7); ctx.lineTo(ex + 6, ey + 7); }
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+        continue;
+      }
+      var R = clamp(p.s * 0.28, 9, 80);
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.beginPath();
+      ctx.moveTo(0, -R); ctx.lineTo(R, 0); ctx.lineTo(0, R); ctx.lineTo(-R, 0);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(255,226,122,0.16)';
+      ctx.fill();
+      ctx.strokeStyle = pl.gone ? 'rgba(150,170,180,0.6)' : 'rgba(255,226,122,0.9)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = pl.gone ? 'rgba(190,205,215,0.8)' : '#ffe27a';
+      ctx.font = '700 ' + Math.max(10, Math.round(R * 0.7)) + 'px system-ui,sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(i + 1), 0, 0);
+      ctx.font = '600 11px system-ui,sans-serif';
+      ctx.fillStyle = 'rgba(225,242,250,0.9)';
+      ctx.fillText((pl.name || ('لاعب ' + (i + 1))) + ' · ' + (pl.score || 0), 0, R + 13);
+      ctx.restore();
+    }
+  }
+
+  // ---------- scoreboard ----------
+  var boardStr = '';
+  function updateBoard() {
+    var el = $('board');
+    if (net.role === 'solo' || net.players.length < 2) { el.classList.add('hide'); return; }
+    el.classList.remove('hide');
+    var s = '';
+    for (var i = 0; i < net.players.length; i++) {
+      s += (i === net.myId ? '*' : '') + i + ':' + (net.players[i].score || 0) + ';';
+    }
+    if (s === boardStr) return;
+    boardStr = s;
+    el.innerHTML = '';
+    for (var j = 0; j < net.players.length; j++) {
+      var p = net.players[j];
+      var row = document.createElement('div');
+      row.className = 'row' + (j === net.myId ? ' me' : '');
+      var a = document.createElement('span');
+      a.textContent = (p.name || ('لاعب ' + (j + 1))) + (j === net.myId ? ' (أنت)' : '');
+      var b = document.createElement('span');
+      b.textContent = String(p.score || 0);
+      row.appendChild(a); row.appendChild(b);
+      el.appendChild(row);
+    }
+  }
+
+  // ---------- round control ----------
+  function startMedia(cb) {
+    initAudio();
+    try {
+      var el = document.documentElement;
+      if (el.requestFullscreen) {
+        var pr = el.requestFullscreen({ navigationUI: 'hide' });
+        if (pr && pr.catch) pr.catch(function () {});
+      }
+    } catch (e) {}
+    requestOrientationPermission().then(function () {
+      attachOrientation();
+      setTimeout(function () {
+        if (!hasOrient) toast('مفيش حساس حركة هنا، حرّك بإصبعك على الشاشة عشان تصوّب.', 6000);
+      }, 1800);
+    });
+    startCamera().then(function (ok) {
+      if (!ok) {
+        camEl.classList.remove('on');
+        toast('مفيش كاميرا (أو مرفوضة). هنلعب في أوضة مرسومة.', 5200);
+      }
+    });
+    if (cb) cb();
+  }
+
+  function hostStartRound() {
+    if (net.role === 'host') {
+      for (var i = 0; i < net.players.length; i++) { net.players[i].hp = 100; net.players[i].score = 0; }
+      broadcast({ t: 'go' });
+    }
+    resetRoundLocal();
+    health = 100;
+    $('start').classList.add('hide');
+    $('multi').classList.add('hide');
+    $('lobby').classList.add('hide');
+    $('result').classList.add('hide');
+    $('hud').classList.remove('hide');
+    mode = 'play';
+    boardStr = '';
+    updateBoard();
+  }
+  function guestStart() {
+    resetRoundLocal();
+    health = 100;
+    score = 0;
+    $('start').classList.add('hide');
+    $('multi').classList.add('hide');
+    $('lobby').classList.add('hide');
+    $('result').classList.add('hide');
+    $('hud').classList.remove('hide');
+    mode = 'play';
+    boardStr = '';
+    updateBoard();
+  }
+  function guestLost() {
+    if (mode === 'play' || mode === 'lobby') {
+      toast('صاحب الأوضة خرج. تقدر تلعب لوحدك.', 6000);
+      mode = 'menu';
+      $('hud').classList.add('hide');
+      $('lobby').classList.add('hide');
+      $('result').classList.add('hide');
+      $('start').classList.remove('hide');
+      net.role = 'solo';
+    }
+  }
+
+  function showResult() {
+    if (score > bestScore) {
+      bestScore = score;
+      try { localStorage.setItem('lw_best', String(bestScore)); } catch (e) {}
+    }
+    $('hud').classList.add('hide');
+    $('rScore').textContent = String(score);
+    $('rKills').textContent = String(kills);
+    $('rAcc').textContent = (shots ? Math.round(hitShots / shots * 100) : 0) + '%';
+    $('rHp').textContent = String(Math.round(health));
+    $('bestline').textContent = 'أفضل نتيجة ليك: ' + bestScore;
+    $('resTitle').textContent = health <= 0 ? 'خلصت الصحة' : 'خلصت الجولة';
+    $('resSub').textContent = kills === 0 ? 'مفيش درونات وقعت المرة دي. جرّب تاني.' :
+      (score >= 800 ? 'شغل نضيف، جامد!' : 'مش وحش، جرّب تاني وتجيب أعلى.');
+    var fb = $('finalBoard');
+    if (net.role !== 'solo' && net.players.length > 1) {
+      var rows = net.players.slice().sort(function (a, b) { return (b.score || 0) - (a.score || 0); });
+      fb.style.display = 'flex';
+      fb.innerHTML = '';
+      for (var i = 0; i < rows.length; i++) {
+        var p = rows[i];
+        var row = document.createElement('div');
+        row.className = 'row' + (p.id === net.myId ? ' me' : '');
+        var a = document.createElement('span');
+        a.textContent = (i + 1) + '. ' + (p.name || ('لاعب ' + (p.id + 1))) + (p.id === net.myId ? ' (أنت)' : '');
+        var b = document.createElement('span');
+        b.textContent = String(p.score || 0);
+        row.appendChild(a); row.appendChild(b);
+        fb.appendChild(row);
+      }
+    } else {
+      fb.style.display = 'none';
+    }
+    $('result').classList.remove('hide');
+  }
+  function guestEnd(d) {
+    if (d && d.p) applyPlayers(d.p);
+    var me = net.players[net.myId];
+    if (me) { score = me.score || 0; health = (me.hp === undefined ? health : me.hp); }
+    mode = 'result';
+    showResult();
+  }
+  function endRound() {
+    if (mode !== 'play') return;
+    mode = 'result';
+    if (net.role === 'host') {
+      var p = [];
+      for (var i = 0; i < net.players.length; i++) p.push([net.players[i].score || 0, Math.round(net.players[i].hp)]);
+      broadcast({ t: 'e', p: p });
+    }
+    showResult();
+  }
+  function checkAllDown() {
+    if (net.role === 'guest') return;
+    for (var i = 0; i < net.players.length; i++) {
+      if ((net.players[i].hp || 0) > 0) return;
+    }
+    endRound();
+  }
+
+  // ---------- main loop ----------
   var last = 0;
   function frame(ts) {
     requestAnimationFrame(frame);
@@ -701,7 +1066,6 @@
     if (dt > 0.06) dt = 0.06;
     if (dt <= 0) dt = 0.016;
 
-    // aim smoothing
     var k = hasOrient ? 0.45 : 0.55;
     yaw += norm(yawTarget - yaw) * k;
     pitch += (pitchTarget - pitch) * k;
@@ -709,17 +1073,31 @@
     if (mode === 'play') {
       elapsed += dt;
       timeLeft -= dt;
-      if (timeLeft <= 0) { timeLeft = 0; endRound(); }
-
-      spawnTimer -= dt;
-      var maxDrones = Math.min(6, 2 + Math.floor(elapsed / 12));
-      if (spawnTimer <= 0 && drones.length < maxDrones) {
-        spawnDrone();
-        spawnTimer = Math.max(0.8, 2.4 - elapsed * 0.02);
+      if (timeLeft < 0) timeLeft = 0;
+      if (net.role === 'guest') {
+        syncGuestDrones(dt);
+        if (performance.now() - net.lastPose > 90) {
+          net.lastPose = performance.now();
+          sendNet({ t: 'p', y: r1(yaw), p: r1(pitch) });
+        }
+      } else {
+        spawnTimer -= dt;
+        var maxDrones = Math.min(6, 2 + Math.floor(elapsed / 12));
+        if (spawnTimer <= 0 && drones.length < maxDrones) {
+          spawnDrone();
+          spawnTimer = Math.max(0.8, 2.4 - elapsed * 0.02);
+        }
+        updateDrones(dt);
+        updateBolts(dt);
+        if (net.role === 'host') {
+          if (net.players[0]) { net.players[0].score = score; net.players[0].hp = health; }
+          if (performance.now() - net.lastState > 100) {
+            net.lastState = performance.now();
+            broadcastState();
+          }
+        }
+        if (timeLeft <= 0) endRound();
       }
-      updateDrones(dt);
-      updateBolts(dt);
-      if (health <= 0) endRound();
     }
     updateParts(dt);
     updateTracers(dt);
@@ -729,12 +1107,10 @@
     if (dmgFlash > 0) dmgFlash -= dt;
     if (toastTimer > 0) { toastTimer -= dt; if (toastTimer <= 0) $('toast').classList.remove('on'); }
 
-    // render
-    basis();
+    basisSet();
     ctx.clearRect(0, 0, W, H);
     if (!cameraOn) drawRoom();
 
-    // lock-on check
     lock = null;
     var bestZ = 1e9;
     for (var i = 0; i < drones.length; i++) {
@@ -747,6 +1123,7 @@
 
     if (mode === 'play') {
       drawOffscreenHints();
+      drawPlayers();
       drawDrones();
       drawBolts();
       drawParts();
@@ -755,82 +1132,82 @@
       drawCrosshair();
       drawOverlays();
       syncHud();
-    } else if (mode === 'result' || mode === 'menu') {
-      // keep a light backdrop of drones drifting? no: menu has its own screen
+      updateBoard();
     }
   }
+  function basisSet() { cam = basisOf(yaw, pitch); }
 
-  // ---------------- round control ----------------
-  function resetRound() {
-    score = 0; kills = 0; shots = 0; hitShots = 0;
-    health = 100; timeLeft = 90; elapsed = 0;
-    drones = []; bolts = []; parts = []; tracers = [];
-    spawnTimer = 0.4; lastShot = 0; recoil = 0; muzzleT = 0; hitFlash = 0; dmgFlash = 0;
-    hudCache.score = -1; hudCache.time = ''; hudCache.hp = -1;
-    syncHud();
-  }
-
-  function endRound() {
-    if (mode !== 'play') return;
-    mode = 'result';
-    if (score > bestScore) {
-      bestScore = score;
-      try { localStorage.setItem('lw_best', String(bestScore)); } catch (e) {}
-    }
-    $('hud').classList.add('hide');
-    $('rScore').textContent = String(score);
-    $('rKills').textContent = String(kills);
-    $('rAcc').textContent = (shots ? Math.round(hitShots / shots * 100) : 0) + '%';
-    $('rHp').textContent = String(Math.round(health));
-    $('bestline').textContent = 'أفضل نتيجة ليك: ' + bestScore;
-    $('resTitle').textContent = health <= 0 ? 'خلصت الصحة' : 'خلصت الجولة';
-    $('resSub').textContent = kills === 0
-      ? 'مفيش درونات وقعت المرة دي. جرّب تاني.'
-      : (score >= 800 ? 'شغل نضيف، جامد!' : 'مش وحش، جرّب تاني وتجيب أعلى.');
-    $('result').classList.remove('hide');
-  }
-
-  function startGame() {
-    initAudio();
+  // ---------- wiring ----------
+  $('btnSolo').addEventListener('click', function () {
+    net.role = 'solo';
+    net.myId = 0;
+    net.players = [{ id: 0, name: 'لاعب 1', score: 0, hp: 100 }];
+    startMedia(hostStartRound);
+  });
+  $('btnMulti').addEventListener('click', function () {
     $('start').classList.add('hide');
+    $('multi').classList.remove('hide');
+    multiMsg('');
+    mode = 'menu';
+  });
+  $('btnBack').addEventListener('click', function () {
+    $('multi').classList.add('hide');
+    $('start').classList.remove('hide');
+  });
+  $('btnCreate').addEventListener('click', function () {
+    startMedia(function () { createRoom(); });
+  });
+  $('btnJoin').addEventListener('click', function () {
+    var code = $('codeInput').value;
+    startMedia(function () { joinRoom(code); });
+  });
+  $('btnHostStart').addEventListener('click', function () { hostStartRound(); });
+  $('btnLeave').addEventListener('click', function () {
+    try { if (net.peer) net.peer.destroy(); } catch (e) {}
+    net.peer = null; net.conn = null; net.conns = []; net.role = 'solo';
+    $('lobby').classList.add('hide');
+    $('start').classList.remove('hide');
+    mode = 'menu';
+  });
+  $('btnAgain').addEventListener('click', function () {
+    if (net.role === 'guest') {
+      $('result').classList.add('hide');
+      $('lobby').classList.remove('hide');
+      mode = 'lobby';
+      lobbyMsg('استنى صاحب الأوضة يبدأ الجولة الجديدة.');
+      return;
+    }
+    hostStartRound();
+  });
+  $('btnHome').addEventListener('click', function () {
     $('result').classList.add('hide');
-    $('hud').classList.remove('hide');
-
-    // fullscreen inside the gesture
-    try {
-      var el = document.documentElement;
-      if (el.requestFullscreen) {
-        var p = el.requestFullscreen({ navigationUI: 'hide' });
-        if (p && p.catch) p.catch(function () {});
-      }
-    } catch (e) {}
-
-    resetRound();
-    mode = 'play';
-    resize();
-
-    requestOrientationPermission().then(function (ok) {
-      attachOrientation();
-      setTimeout(function () {
-        if (!hasOrient) toast('مفيش حساس حركة هنا، حرّك بإصبعك على الشاشة عشان تصوّب.', 6000);
-      }, 1800);
-    });
-
-    startCamera().then(function (ok) {
-      if (!ok) {
-        camEl.classList.remove('on');
-        toast('مفيش كاميرا (أو مرفوضة). هنلعب في أوضة مرسومة.', 5200);
-      }
-    });
-  }
-
-  $('btnStart').addEventListener('click', startGame);
-  $('btnAgain').addEventListener('click', startGame);
+    $('start').classList.remove('hide');
+    $('hud').classList.add('hide');
+    mode = 'menu';
+  });
 
   document.addEventListener('visibilitychange', function () {
     if (document.hidden && actx && actx.state === 'running') { try { actx.suspend(); } catch (e) {} }
     else if (!document.hidden && actx && actx.state === 'suspended') { try { actx.resume(); } catch (e) {} }
   });
+
+  // ---------- debug hook ----------
+  window.LW = {
+    endRound: endRound,
+    spawn: spawnDrone,
+    startRound: hostStartRound,
+    aim: function (y, p) { yawTarget = y; pitchTarget = p; yaw = y; pitch = p; },
+    net: net,
+    state: function () {
+      return {
+        mode: mode, role: net.role, code: net.code, myId: net.myId,
+        players: net.players.map(function (p) { return { id: p.id, score: p.score || 0, hp: p.hp }; }),
+        score: score, kills: kills, shots: shots, health: health,
+        timeLeft: timeLeft, hasOrient: hasOrient, cameraOn: cameraOn,
+        drones: drones.map(function (d) { return { id: d.id, x: d.x, y: d.y, z: d.z, hp: d.hp, big: d.big }; })
+      };
+    }
+  };
 
   resize();
   $('bestline').textContent = 'أفضل نتيجة ليك: ' + bestScore;
