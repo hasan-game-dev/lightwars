@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#05070c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>حرب الليزر</title>
+<link rel="icon" href="data:,">
+<style>
+  :root{
+    --neon:#3fe6ff;
+    --hot:#ff3b5c;
+    --ok:#6dffa1;
+    --ink:#eaf6ff;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{
+    margin:0;padding:0;height:100%;overflow:hidden;background:#05070c;color:var(--ink);
+    font-family:"Noto Kufi Arabic","Segoe UI",system-ui,-apple-system,Roboto,Tahoma,Arial,sans-serif;
+    -webkit-user-select:none;user-select:none;touch-action:none;overscroll-behavior:none;
+  }
+  #cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#05070c;display:none;z-index:0}
+  #cam.on{display:block}
+  #game{position:fixed;inset:0;width:100%;height:100%;display:block;z-index:1}
+
+  /* ---------- HUD ---------- */
+  #hud{position:fixed;inset:0;z-index:3;pointer-events:none;padding:calc(10px + env(safe-area-inset-top)) 12px 12px}
+  #hud.hide{display:none}
+  .top{display:flex;gap:8px;align-items:flex-start;justify-content:space-between}
+  .pill{
+    display:flex;flex-direction:column;align-items:center;gap:2px;
+    background:rgba(8,16,26,.52);border:1px solid rgba(63,230,255,.28);
+    border-radius:14px;padding:6px 12px;min-width:74px;
+    box-shadow:0 0 18px rgba(0,0,0,.35) inset;
+    backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
+  }
+  .pill .lbl{font-size:10px;letter-spacing:.5px;color:#8fc6d8}
+  .pill b{font-size:19px;font-weight:700;color:#fff;line-height:1.1}
+  .pill.time b{color:var(--neon)}
+  .pill.score b{color:#ffe27a}
+  .hpwrap{
+    display:flex;align-items:center;gap:7px;background:rgba(8,16,26,.52);
+    border:1px solid rgba(63,230,255,.22);border-radius:14px;padding:7px 10px;margin-top:8px;
+    backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
+  }
+  .hpwrap span{font-size:10px;color:#8fc6d8}
+  .hptrack{flex:1;height:8px;border-radius:6px;background:rgba(255,255,255,.12);overflow:hidden}
+  #hfill{display:block;height:100%;width:100%;border-radius:6px;background:linear-gradient(90deg,#3fe6ff,#6dffa1);transition:width .18s linear,background .3s}
+  #hfill.low{background:linear-gradient(90deg,#ff3b5c,#ff8a3d)}
+
+  /* ---------- screens ---------- */
+  .screen{
+    position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    text-align:center;padding:28px 24px calc(28px + env(safe-area-inset-bottom));
+    background:radial-gradient(120% 90% at 50% 0%,rgba(10,32,52,.92) 0%,rgba(4,7,12,.97) 70%);
+  }
+  .screen.hide{display:none}
+  .screen h1{
+    font-size:clamp(30px,10vw,46px);margin:0 0 6px;letter-spacing:1px;
+    color:#fff;text-shadow:0 0 22px rgba(63,230,255,.65),0 0 4px rgba(63,230,255,.9);
+  }
+  .screen h2{font-size:clamp(22px,7vw,30px);margin:0 0 4px;color:#fff}
+  .tag{
+    font-size:12px;color:var(--neon);letter-spacing:2px;margin:0 0 18px;
+    border:1px solid rgba(63,230,255,.35);border-radius:999px;padding:4px 14px;
+  }
+  .screen p{font-size:14px;line-height:1.75;color:#b9d6e4;margin:0 0 10px;max-width:22em}
+  .screen p.tiny{font-size:11.5px;color:#7d9aa8;margin-top:14px;max-width:20em}
+  button{
+    font-family:inherit;font-size:18px;font-weight:700;color:#03151c;cursor:pointer;
+    border:0;border-radius:16px;padding:15px 40px;margin-top:14px;
+    background:linear-gradient(180deg,#7ff3ff,#25c8e6);
+    box-shadow:0 10px 30px rgba(37,200,230,.35),0 0 0 1px rgba(255,255,255,.35) inset;
+  }
+  button:active{transform:translateY(1px) scale(.99)}
+  .stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0 4px;width:min(360px,88vw)}
+  .stat{background:rgba(10,22,34,.75);border:1px solid rgba(63,230,255,.2);border-radius:14px;padding:10px 8px}
+  .stat .k{font-size:11px;color:#8fc6d8;display:block;margin-bottom:3px}
+  .stat .v{font-size:22px;font-weight:700;color:#fff}
+  .stat.gold .v{color:#ffe27a}
+  #bestline{font-size:12.5px;color:#8fc6d8;margin-top:12px}
+
+  /* ---------- toast ---------- */
+  #toast{
+    position:fixed;left:50%;bottom:calc(26px + env(safe-area-inset-bottom));transform:translateX(-50%);
+    z-index:6;max-width:88vw;padding:10px 16px;border-radius:12px;font-size:12.5px;line-height:1.6;
+    background:rgba(10,22,34,.9);border:1px solid rgba(63,230,255,.3);color:#cfeaf5;text-align:center;
+    opacity:0;transition:opacity .3s;pointer-events:none;
+  }
+  #toast.on{opacity:1}
+</style>
+</head>
+<body>
+<video id="cam" playsinline webkit-playsinline muted autoplay></video>
+<canvas id="game"></canvas>
+
+<div id="hud" class="hide">
+  <div class="top">
+    <div class="pill score"><span class="lbl">النقاط</span><b id="scoreV">0</b></div>
+    <div class="pill time"><span class="lbl">الوقت</span><b id="timeV">1:30</b></div>
+  </div>
+  <div class="hpwrap"><span>الصحة</span><div class="hptrack"><i id="hfill"></i></div></div>
+</div>
+
+<div id="start" class="screen">
+  <div class="tag">ليزر تاج · نسخة 1</div>
+  <h1>حرب الليزر</h1>
+  <p>الموبايل هو السلاح. وجّه الموبايل حوالين الأوضة، والدرونات هتظهر قصادك، ودوس على الشاشة عشان تضرب ليزر.</p>
+  <button id="btnStart">يلا نبدأ</button>
+  <p class="tiny" id="startNote">هيسألك تسمح بالكاميرا عشان تشوف أوضتك. لو مش موجودة، هنلعب في أوضة مرسومة.</p>
+</div>
+
+<div id="result" class="screen hide">
+  <h2 id="resTitle">خلصت الجولة</h2>
+  <p id="resSub">شغلك تمام</p>
+  <div class="stats">
+    <div class="stat gold"><span class="k">النقاط</span><span class="v" id="rScore">0</span></div>
+    <div class="stat"><span class="k">درونات وقعت</span><span class="v" id="rKills">0</span></div>
+    <div class="stat"><span class="k">دقة التصويب</span><span class="v" id="rAcc">0%</span></div>
+    <div class="stat"><span class="k">الصحة الباقية</span><span class="v" id="rHp">0</span></div>
+  </div>
+  <div id="bestline">أفضل نتيجة ليك: 0</div>
+  <button id="btnAgain">العب تاني</button>
+</div>
+
+<div id="toast"></div>
+
+<script src="game.js"></script>
+</body>
+</html>
